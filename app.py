@@ -49,32 +49,32 @@ html, body, [class*="css"], .stMarkdown, button, input, textarea { font-family: 
 .block-container { padding-top: 1.6rem; max-width: 1150px; }
 h1 { font-size: 1.6rem !important; font-weight: 700 !important; letter-spacing: -0.02em; }
 h3 { font-size: 1.15rem !important; font-weight: 650 !important; margin-top: .6rem; }
-.sub { color: #6b7280; font-size: .9rem; margin: -.4rem 0 1rem; }
-.muted { color: #6b7280; font-size: .85rem; }
+.sub { opacity: .7; font-size: .9rem; margin: -.4rem 0 1rem; }
+.muted { opacity: .7; font-size: .85rem; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin: .4rem 0 1rem; }
-.card { border: 1px solid #e5e7eb; border-radius: 14px; padding: 14px 16px; background: #fff; }
+.card { border: 1px solid rgba(128,128,128,.28); border-radius: 14px; padding: 14px 16px; background: rgba(128,128,128,.07); color: inherit; }
 .card .tk { font-weight: 750; font-size: 1.15rem; }
-.card .nm { color: #6b7280; font-size: .8rem; margin-bottom: 6px; }
+.card .nm { opacity: .7; font-size: .8rem; margin-bottom: 6px; }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: middle; }
-details { border-top: 1px solid #f1f2f4; }
+details { border-top: 1px solid rgba(128,128,128,.18); }
 details summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: baseline; padding: 8px 0; gap: 8px; }
 details summary::-webkit-details-marker { display: none; }
-details summary .lbl { color: #4b5563; font-size: .86rem; }
-details summary .lbl::after { content: " ⓘ"; color: #b0b6bf; font-size: .75rem; }
+details summary .lbl { opacity: .85; font-size: .86rem; }
+details summary .lbl::after { content: " ⓘ"; opacity: .6; font-size: .75rem; }
 details summary .val { font-weight: 650; font-size: 1.05rem; white-space: nowrap; }
 details[open] summary .lbl::after { content: " ✕"; }
-.exp { background: #f8fafc; border-radius: 10px; padding: 10px 12px; font-size: .85rem; line-height: 1.55; color: #374151; margin-bottom: 8px; }
-.pos { color: #16a34a; } .neg { color: #dc2626; }
+.exp { background: rgba(128,128,128,.12); border-radius: 10px; padding: 10px 12px; font-size: .85rem; line-height: 1.55; color: inherit; margin-bottom: 8px; }
+.pos { color: #22a559; } .neg { color: #e5484d; }
 table.rt { width: 100%; border-collapse: collapse; font-size: .9rem; }
-table.rt th { text-align: right; font-weight: 650; padding: 8px 6px; border-bottom: 2px solid #e5e7eb; white-space: nowrap; }
+table.rt th { text-align: right; font-weight: 650; padding: 8px 6px; border-bottom: 2px solid rgba(128,128,128,.3); white-space: nowrap; }
 table.rt th:first-child { text-align: left; }
-table.rt td { padding: 2px 6px; border-bottom: 1px solid #f1f2f4; vertical-align: top; }
+table.rt td { padding: 2px 6px; border-bottom: 1px solid rgba(128,128,128,.18); vertical-align: top; }
 table.rt td.v { text-align: right; padding-top: 9px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 table.rt td details { border-top: none; }
 table.rt td details summary { padding: 7px 0; }
-table.rt tr.grp td { background: #f8fafc; font-weight: 650; font-size: .8rem; color: #6b7280; padding: 6px; }
-.news { padding: 10px 0; border-bottom: 1px solid #f1f2f4; }
-.news a { color: #111827; text-decoration: none; font-weight: 550; }
+table.rt tr.grp td { background: rgba(128,128,128,.1); font-weight: 650; font-size: .8rem; opacity: .85; padding: 6px; }
+.news { padding: 10px 0; border-bottom: 1px solid rgba(128,128,128,.18); }
+.news a { color: inherit; text-decoration: none; font-weight: 550; }
 .news a:hover { text-decoration: underline; }
 .tag { display: inline-block; font-size: .72rem; padding: 1px 8px; border-radius: 99px; margin-right: 6px; background: #f1f5f9; color: #475569; }
 .tag.pol { background: #eef2ff; color: #4338ca; } .tag.risk { background: #fef2f2; color: #b91c1c; } .tag.biz { background: #ecfdf5; color: #047857; }
@@ -980,14 +980,22 @@ def runway_text(v):
 # ─────────────────────────────────────────────
 # 차트 도우미 (미니멀)
 # ─────────────────────────────────────────────
-PLOT_CFG = {"displayModeBar": False}
+PLOT_CFG = {"displayModeBar": False, "scrollZoom": False, "doubleClick": False, "showTips": False, "showAxisDragHandles": False}
+
+
+def lock(fig):
+    """그래프 확대·끌기 막기 (폰에서 길게 눌러도 확대 안 되게). 눌러서 숫자 보기는 그대로 돼요."""
+    fig.update_layout(dragmode=False)
+    fig.update_xaxes(fixedrange=True)
+    fig.update_yaxes(fixedrange=True)
+    return fig
 
 
 def base_layout(fig, unit, height=320):
-    fig.update_layout(template="plotly_white", height=height, margin=dict(l=8, r=8, t=10, b=8),
-                      font=dict(family="Pretendard, Malgun Gothic, sans-serif", size=12, color="#374151"),
+    fig.update_layout(template="plotly_white", height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=8, r=8, t=10, b=8),
+                      font=dict(family="Pretendard, Malgun Gothic, sans-serif", size=12, color="#8b919c"),
                       legend=dict(orientation="h", y=1.08, x=0, title=None), hovermode="x unified",
-                      yaxis=dict(title=None, ticksuffix=unit, gridcolor="#f1f2f4", zerolinecolor="#d1d5db"),
+                      yaxis=dict(title=None, ticksuffix=unit, gridcolor="rgba(128,128,128,.18)", zerolinecolor="rgba(128,128,128,.4)"),
                       xaxis=dict(type="category", showgrid=False), bargap=0.25)
     return fig
 
@@ -1038,7 +1046,7 @@ def _chart(kind, series_by_co, unit, xfmt, key, n, height, legend=True):
     base_layout(fig, "" if unit == "억" else "%", height)
     fig.update_layout(showlegend=legend)
     fig.update_xaxes(categoryorder="array", categoryarray=xs)
-    st.plotly_chart(fig, width="stretch", config=PLOT_CFG, key=key)
+    st.plotly_chart(lock(fig), width="stretch", config=PLOT_CFG, key=key)
 
 
 def ratio_s(df, num, den="rev"):
@@ -1332,7 +1340,7 @@ if section == "한눈에":
                                      hovertemplate="%{x}<br>%{text}" + unit_label() + "<extra></extra>"))
         base_layout(fig, "", 340)
         fig.update_layout(showlegend=False, hovermode="closest", yaxis=dict(title=unit_label()))
-        st.plotly_chart(fig, width="stretch", config=PLOT_CFG, key=f"wf_{tk}")
+        st.plotly_chart(lock(fig), width="stretch", config=PLOT_CFG, key=f"wf_{tk}")
 
         # 쉬운 요약 문장
         fcf = m["fcf"]
@@ -1561,7 +1569,7 @@ if section == "주가":
     else:
         base_layout(fig, "%" if view.startswith("변화율") else "", 380)
         fig.update_xaxes(type="date", tickformat=cfg[2])
-        st.plotly_chart(fig, width="stretch", config=PLOT_CFG, key=f"px_{mode}_{view}")
+        st.plotly_chart(lock(fig), width="stretch", config=PLOT_CFG, key=f"px_{mode}_{view}")
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         srcs = " · ".join(f"{c['ticker']}: {c.get('hist_src') or '없음'}" for c in companies)
         st.caption(f"주가 출처 → {srcs}" + (" · 원화는 오늘 환율로 바꾼 값이에요." if fx() != 1.0 else ""))
