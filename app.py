@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-미국 주식 재무 비교 프로그램 (무료 데이터: SEC 공시, Yahoo 주가, Google 뉴스)
+Company Finance comparing (무료 데이터: SEC 공시, 주가, 환율, Google 뉴스)
 
 실행 방법:
     python -m streamlit run app.py
@@ -16,6 +16,9 @@ import random
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+import zipfile
+import re
+from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from types import SimpleNamespace
 
@@ -27,7 +30,7 @@ import streamlit as st
 # ─────────────────────────────────────────────
 # 기본 설정
 # ─────────────────────────────────────────────
-st.set_page_config(page_title="주식 재무 비교", page_icon="📊", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="Company Finance comparing", page_icon="📊", layout="wide", initial_sidebar_state="collapsed")
 
 # SEC는 요청할 때 '누가 쓰는 프로그램인지' 이름표를 달라고 해요. (개인정보 아님)
 SEC_HEADERS = {"User-Agent": "PersonalFinanceViewer/1.0 contact@example.com", "Accept-Encoding": "gzip, deflate"}
@@ -124,6 +127,9 @@ TERMS = {
     "interest_cov": ("이자보상배율", "영업이익이 1년 이자 비용의 몇 배인지예요.",
                      "1년 이익이 300만 원, 대출 이자가 100만 원이면 3배예요.",
                      "1배보다 작으면 번 돈으로 이자도 못 내는 상태예요. 적자면 '—'로 나와요."),
+    "price": ("1주 가격", "주식 1주를 사려면 내야 하는 돈이에요. 가장 최근 거래일의 마지막 가격(종가)이에요.",
+              "떡볶이 가게를 1,000조각으로 나눴을 때, 그중 1조각의 가격이에요.",
+              "1주 가격만으로 비싼지 싼지는 몰라요. 회사가 버는 돈과 같이 봐야 해요 (P/S, P/B 참고)."),
     "mktcap": ("시가총액", "주식 가격 × 주식 수. 시장이 이 회사를 통째로 얼마로 보는지예요.",
                "떡볶이 가게를 통째로 사려면 내야 하는 돈이에요.", "주가가 매일 바뀌어서 시가총액도 매일 바뀌어요."),
     "ps": ("P/S (주가매출비율)", "시가총액 ÷ 최근 12개월 매출이에요.",
@@ -186,18 +192,43 @@ def isnum(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and not (isinstance(v, float) and math.isnan(v))
 
 
+CUR = {"krw": False, "rate": None}  # 원화로 보기 상태 (화면 위쪽 버튼으로 바뀌어요)
+
+
+def fx():
+    """달러 금액에 곱할 숫자 (원화 모드면 환율, 아니면 1)"""
+    return CUR["rate"] if CUR["krw"] and CUR["rate"] else 1.0
+
+
+def cur_word():
+    return "원" if fx() != 1.0 else "달러"
+
+
+def unit_label():
+    return f"억 {cur_word()}"
+
+
 def money(v):
     if not isnum(v):
         return "—"
+    v = v * fx()
+    w = cur_word()
     sign = "-" if v < 0 else ""
     a = abs(v)
     if a >= 1e12:
-        return f"{sign}{a / 1e12:,.2f}조 달러"
+        return f"{sign}{a / 1e12:,.2f}조 {w}"
     if a >= 1e8:
-        return f"{sign}{a / 1e8:,.1f}억 달러"
+        return f"{sign}{a / 1e8:,.1f}억 {w}"
     if a >= 1e4:
-        return f"{sign}{a / 1e4:,.0f}만 달러"
-    return f"{sign}{a:,.0f} 달러"
+        return f"{sign}{a / 1e4:,.0f}만 {w}"
+    return f"{sign}{a:,.0f} {w}"
+
+
+def price_fmt(p):
+    """1주 가격"""
+    if not isnum(p):
+        return "—"
+    return f"{p * fx():,.0f}원" if fx() != 1.0 else f"${p:,.2f}"
 
 
 def pct(v, plus=False):
@@ -428,7 +459,13 @@ def load_company(cik, ticker, name):
     if not facts:
         return {"ok": False, "msg": "SEC 재무 데이터가 없어요 (펀드·ETF·외국 회사일 수 있어요)."}
     fp = {k: points(facts, v) for k, v in FLOW.items()}
+    inst = {k: instant(points(facts, v)) for k, v in STOCK.items()}
+    return assemble(fp, inst, shares_outstanding(facts),
+                    {"ticker": ticker, "name": name, "cik": cik, "market": "US"})
 
+
+def assemble(fp, inst, shares, base):
+    """(시작일, 종료일)→값 자료를 분기·연간·최근12개월 표로 만들어요. (미국·한국 공통)"""
     # 분기
     qs = {k: quarterly(v) for k, v in fp.items()}
     q = align(qs)
@@ -447,7 +484,6 @@ def load_company(cik, ticker, name):
     ttm = align(ttm_s) if ttm_s else pd.DataFrame()
 
     # 재무상태표
-    inst = {k: instant(points(facts, v)) for k, v in STOCK.items()}
     bs_date = next((inst[k].index[-1] for k in ["assets", "cash", "equity"] if len(inst[k])), None)
     bs = {k: val_at(inst[k], bs_date, tol=7) for k in STOCK}
     if bs["liab"] is None and isnum(bs["assets"]) and isnum(bs["equity"]):
@@ -461,8 +497,9 @@ def load_company(cik, ticker, name):
     bs["cash_inv"] = sum(x for x in [bs["cash"], bs["sti"], bs["lti"]] if isnum(x)) if isnum(bs["cash"]) else None
     bs["ppe_prev"] = val_at(inst["ppe"], bs_date - dt.timedelta(days=365), tol=20) if bs_date else None
 
-    return {"ok": True, "ticker": ticker, "name": name, "cik": cik, "q": q, "a": a, "ttm": ttm, "ttm_s": ttm_s,
-            "bs": bs, "bs_date": bs_date, "shares": shares_outstanding(facts)}
+    out = {"ok": True, "q": q, "a": a, "ttm": ttm, "ttm_s": ttm_s, "bs": bs, "bs_date": bs_date, "shares": shares}
+    out.update(base)
+    return out
 
 
 @st.cache_data(ttl=60 * 60 * 6, show_spinner=False)
@@ -472,6 +509,247 @@ def load_filings(cik):
         return pd.DataFrame()
     r = sub.get("filings", {}).get("recent", {})
     return pd.DataFrame({k: r.get(k, []) for k in ["form", "filingDate", "accessionNumber", "primaryDocument", "items"]})
+
+
+
+# ─────────────────────────────────────────────
+# 국내 주식 (금융감독원 DART, 무료 인증키 필요)
+# ─────────────────────────────────────────────
+def dart_key():
+    k = os.environ.get("DART_API_KEY")
+    if not k:
+        try:
+            k = st.secrets.get("DART_API_KEY")
+        except Exception:
+            k = None
+    return (k or "").strip() or None
+
+
+def dart_get(path, **params):
+    if TEST_DIR:
+        name = path.replace(".json", "") + "_" + "_".join(str(params.get(x, "")) for x in
+                                                         ["corp_code", "bsns_year", "reprt_code"]) + ".json"
+        p = _test_file("dart_" + name)
+        if not p:
+            return {"status": "013"}
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    r = requests.get(f"https://opendart.fss.or.kr/api/{path}", params=dict(params, crtfc_key=dart_key()), timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+@st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
+def kr_table():
+    """DART에 등록된 상장회사 목록 (회사 고유번호, 이름, 종목코드 6자리)"""
+    if TEST_DIR:
+        p = _test_file("kr_corps.json")
+        return pd.DataFrame(json.load(open(p, encoding="utf-8")) if p else [], columns=["corp_code", "name", "code"])
+    r = requests.get("https://opendart.fss.or.kr/api/corpCode.xml", params={"crtfc_key": dart_key()}, timeout=60)
+    r.raise_for_status()
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    root = ET.fromstring(z.read(z.namelist()[0]))
+    rows = []
+    for it in root.iter("list"):
+        code = (it.findtext("stock_code") or "").strip()
+        if code:
+            rows.append({"corp_code": it.findtext("corp_code").strip(), "name": it.findtext("corp_name").strip(), "code": code})
+    return pd.DataFrame(rows)
+
+
+# DART 계정 → 프로그램 항목 (영문 ID 우선, 없으면 한글 계정 이름으로)
+KR_FLOW = {
+    "rev": (["ifrs-full_Revenue", "ifrs_Revenue"], ["매출액", "수익(매출액)", "영업수익", "매출", "수익"]),
+    "cogs": (["ifrs-full_CostOfSales", "ifrs_CostOfSales"], ["매출원가", "영업비용"]),
+    "gross": (["ifrs-full_GrossProfit", "ifrs_GrossProfit"], ["매출총이익", "매출총이익(손실)"]),
+    "op": (["dart_OperatingIncomeLoss"], ["영업이익", "영업이익(손실)", "영업손실"]),
+    "ni": (["ifrs-full_ProfitLoss", "ifrs_ProfitLoss"], ["당기순이익", "당기순이익(손실)", "분기순이익", "분기순이익(손실)",
+                                                       "반기순이익", "반기순이익(손실)", "연결당기순이익"]),
+    "interest": (["ifrs-full_FinanceCosts"], ["금융비용", "금융원가"]),
+}
+KR_CF = {
+    "ocf": (["ifrs-full_CashFlowsFromUsedInOperatingActivities"], ["영업활동현금흐름", "영업활동으로인한현금흐름"]),
+    "capex": (["ifrs-full_PurchaseOfPropertyPlantAndEquipment"], ["유형자산의취득"]),
+    "intang": (["ifrs-full_PurchaseOfIntangibleAssets"], ["무형자산의취득"]),
+    "acq": (["ifrs-full_CashFlowsUsedInObtainingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities"],
+            ["종속기업투자의취득"]),
+    "da": (["ifrs-full_AdjustmentsForDepreciationAndAmortisationExpense", "ifrs-full_AdjustmentsForDepreciationExpense"],
+           ["감가상각비"]),
+    "sbc": (["ifrs-full_AdjustmentsForSharebasedPayments"], ["주식보상비용"]),
+    "stock_in": (["ifrs-full_ProceedsFromIssuingShares"], ["유상증자"]),
+    "fin_net": (["ifrs-full_CashFlowsFromUsedInFinancingActivities"], ["재무활동현금흐름", "재무활동으로인한현금흐름"]),
+}
+KR_CF_SUM = {  # 여러 줄을 더해야 하는 항목
+    "debt_in": ["ifrs-full_ProceedsFromBorrowingsClassifiedAsFinancingActivities", "ifrs-full_ProceedsFromShorttermBorrowings",
+                "ifrs-full_ProceedsFromLongtermBorrowings", "ifrs-full_ProceedsFromIssueOfBondsNotesAndDebentures",
+                "ifrs-full_ProceedsFromCurrentBorrowings", "ifrs-full_ProceedsFromNoncurrentBorrowings"],
+    "debt_out": ["ifrs-full_RepaymentsOfBorrowingsClassifiedAsFinancingActivities", "ifrs-full_RepaymentsOfShorttermBorrowings",
+                 "ifrs-full_RepaymentsOfLongtermBorrowings", "ifrs-full_RepaymentsOfBondsNotesAndDebentures",
+                 "ifrs-full_RepaymentsOfCurrentBorrowings", "ifrs-full_RepaymentsOfNoncurrentBorrowings"],
+}
+KR_BS = {
+    "cash": (["ifrs-full_CashAndCashEquivalents"], ["현금및현금성자산"]),
+    "sti": (["dart_ShortTermDepositsNotClassifiedAsCashEquivalents", "ifrs-full_ShorttermDepositsNotClassifiedAsCashEquivalents",
+             "ifrs-full_CurrentInvestments"], ["단기금융상품", "단기투자자산"]),
+    "assets": (["ifrs-full_Assets"], ["자산총계"]),
+    "liab": (["ifrs-full_Liabilities"], ["부채총계"]),
+    "equity": (["ifrs-full_Equity"], ["자본총계"]),
+    "ca": (["ifrs-full_CurrentAssets"], ["유동자산"]),
+    "cl": (["ifrs-full_CurrentLiabilities"], ["유동부채"]),
+    "ppe": (["ifrs-full_PropertyPlantAndEquipment"], ["유형자산"]),
+}
+OUTFLOW = {"capex", "intang", "acq", "debt_out"}  # 한국 현금흐름표는 나간 돈을 -로 적어서 +로 바꿔요
+KR_REPORTS = [("11013", 3), ("11012", 6), ("11014", 9), ("11011", 12)]  # (보고서 코드, 몇 월 말까지)
+
+
+def _num(x):
+    try:
+        return float(str(x).replace(",", "").strip())
+    except Exception:
+        return None
+
+
+def _month_end(y, m):
+    return (dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1))
+
+
+def _pick(rows, ids, names):
+    for r in rows:
+        if r.get("account_id") in ids:
+            return r
+    for r in rows:
+        if str(r.get("account_nm", "")).replace(" ", "") in names:
+            return r
+    return None
+
+
+def _kr_report(corp_code, year, rcode):
+    for fs in ["CFS", "OFS"]:  # 연결재무제표 → 없으면 별도재무제표
+        j = dart_get("fnlttSinglAcntAll.json", corp_code=corp_code, bsns_year=year, reprt_code=rcode, fs_div=fs)
+        if j.get("status") == "000" and j.get("list"):
+            return j["list"]
+    return []
+
+
+@st.cache_data(ttl=60 * 60 * 12, show_spinner=False)
+def load_company_kr(corp_code, name, code):
+    """DART 재무제표를 미국 회사와 같은 모양으로 바꿔요. 금액 단위: 원(KRW)"""
+    if not dart_key() and not TEST_DIR:
+        return {"ok": False, "msg": "DART 인증키가 없어요. Streamlit 설정(Secrets)에 DART_API_KEY를 넣어 주세요."}
+    this = dt.date.today().year
+    jobs = [(y, rc, m) for y in range(this - 4, this + 1) for rc, m in KR_REPORTS]
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(lambda j: (j, _kr_report(corp_code, j[0], j[1])), jobs))
+    fp = {k: {} for k in FLOW}
+    inst = {k: {} for k in STOCK}
+    for (y, rc, m), rows in results:
+        if not rows:
+            continue
+        end = _month_end(y, m)
+        ytd_start = dt.date(y, 1, 1)
+        q_start = dt.date(y, m - 2, 1)
+        inc = [r for r in rows if r.get("sj_div") in ("IS", "CIS")]
+        cf = [r for r in rows if r.get("sj_div") == "CF"]
+        bs = [r for r in rows if r.get("sj_div") == "BS"]
+        for k, (ids, nms) in KR_FLOW.items():
+            r = _pick(inc, ids, nms)
+            if not r:
+                continue
+            v = _num(r.get("thstrm_amount"))
+            if m == 12:
+                if v is not None:
+                    fp[k][(ytd_start, end)] = v
+            else:
+                if v is not None:
+                    fp[k][(q_start, end)] = v
+                add = _num(r.get("thstrm_add_amount"))
+                if add is not None and m > 3:
+                    fp[k][(ytd_start, end)] = add
+        for k, (ids, nms) in KR_CF.items():
+            r = _pick(cf, ids, nms)
+            v = _num(r.get("thstrm_amount")) if r else None
+            if v is not None:
+                fp[k][(ytd_start, end)] = abs(v) if k in OUTFLOW else v
+        for k, ids in KR_CF_SUM.items():
+            vals = [_num(r.get("thstrm_amount")) for r in cf if r.get("account_id") in ids]
+            vals = [abs(v) for v in vals if v is not None]
+            if vals:
+                fp[k][(ytd_start, end)] = sum(vals)
+        for k, (ids, nms) in KR_BS.items():
+            r = _pick(bs, ids, nms)
+            v = _num(r.get("thstrm_amount")) if r else None
+            if v is not None:
+                inst[k][(None, end)] = v
+        debt = [_num(r.get("thstrm_amount")) for r in bs
+                if ("차입금" in str(r.get("account_nm", "")) or "사채" in str(r.get("account_nm", "")))
+                and "할인" not in str(r.get("account_nm", "")) and "충당" not in str(r.get("account_nm", ""))]
+        debt = [v for v in debt if v is not None]
+        if debt:
+            inst["debt_total"][(None, end)] = sum(debt)
+    if not any(fp["rev"]) and not any(fp["ni"]):
+        return {"ok": False, "msg": "DART에서 재무제표를 찾지 못했어요 (금융회사·신규상장사는 형식이 달라 안 나올 수 있어요)."}
+    inst_s = {k: instant(v) for k, v in inst.items()}
+    shares = None
+    for y in [this, this - 1]:
+        for rc, _ in reversed(KR_REPORTS):
+            j = dart_get("stockTotqySttus.json", corp_code=corp_code, bsns_year=y, reprt_code=rc)
+            for r in j.get("list") or []:
+                if str(r.get("se", "")).replace(" ", "") in ("보통주", "합계") and _num(r.get("istc_totqy")):
+                    shares = _num(r.get("istc_totqy"))
+                    if r.get("se", "").strip() == "보통주":
+                        break
+            if shares:
+                break
+        if shares:
+            break
+    return assemble(fp, inst_s, shares, {"ticker": name, "name": f"{code} · 한국 주식", "corp_code": corp_code,
+                                          "code": code, "market": "KR"})
+
+
+@st.cache_data(ttl=60 * 60 * 6, show_spinner=False)
+def load_filings_kr(corp_code):
+    j = dart_get("list.json", corp_code=corp_code, bgn_de=(dt.date.today() - dt.timedelta(days=365)).strftime("%Y%m%d"),
+                 page_count=20)
+    return j.get("list") or []
+
+
+def _naver(code):
+    r = requests.get("https://fchart.stock.naver.com/sise.nhn",
+                     params={"symbol": code, "timeframe": "day", "count": 3000, "requestType": 0},
+                     headers=WEB_HEADERS, timeout=20)
+    if r.status_code != 200:
+        return None
+    items = re.findall(r'data="(\d{8})\|[^|]*\|[^|]*\|[^|]*\|([\d.]+)\|', r.text)
+    if not items:
+        return None
+    return pd.Series([float(c) for _, c in items], index=pd.to_datetime([d for d, _ in items], format="%Y%m%d"),
+                     dtype="float64").sort_index()
+
+
+@st.cache_data(ttl=60 * 30, show_spinner=False)
+def price_history_kr(code):
+    """국내 주식 일별 종가(원). 네이버 → Yahoo(코스피 .KS / 코스닥 .KQ) 순서로 시도해요."""
+    if TEST_DIR:
+        return _fake_prices(code) * 1000, "시험 데이터"
+    for name, fn in [("네이버", lambda: _naver(code)), ("Yahoo", lambda: _yahoo(f"{code}.KS")),
+                     ("Yahoo", lambda: _yahoo(f"{code}.KQ"))]:
+        try:
+            s = fn()
+            if s is not None and len(s):
+                return s[~s.index.duplicated(keep="last")].sort_index(), name
+        except Exception:
+            pass
+    raise RuntimeError("국내 주가를 받아오지 못했어요")
+
+
+def to_usd(c, rate):
+    """한국 회사 금액(원)을 달러로 바꿔요. 화면에서 '원화로 보기'를 켜면 같은 환율로 다시 원으로 보여줘서 원래 숫자가 돼요."""
+    f = 1.0 / rate
+    c = dict(c)
+    c["q"], c["a"], c["ttm"] = c["q"] * f, c["a"] * f, c["ttm"] * f
+    c["ttm_s"] = {k: v * f for k, v in c["ttm_s"].items()}
+    c["bs"] = {k: (v * f if isnum(v) else v) for k, v in c["bs"].items()}
+    return c
 
 
 # ─── 주가 (무료: Yahoo → 안 되면 Stooq) ───
@@ -485,35 +763,100 @@ def _fake_prices(ticker):
     return pd.Series(out, index=days)
 
 
-@st.cache_data(ttl=60 * 30, show_spinner=False)
-def price_history(ticker):
-    """일별 종가 전체 (pandas Series). 못 받으면 빈 Series."""
-    if TEST_DIR:
-        return _fake_prices(ticker)
-    sym = ticker.replace(".", "-")
-    for host in ["query1", "query2"]:
-        try:
-            r = requests.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{sym}",
-                             params={"range": "max", "interval": "1d"}, headers=WEB_HEADERS, timeout=20)
-            if r.status_code != 200:
-                continue
-            res = r.json()["chart"]["result"][0]
-            ts = res.get("timestamp") or []
-            ind = res["indicators"]
-            close = (ind.get("adjclose") or [{}])[0].get("adjclose") or ind["quote"][0]["close"]
-            s = pd.Series(close, index=pd.to_datetime(ts, unit="s").normalize(), dtype="float64").dropna()
-            if len(s):
-                return s[~s.index.duplicated(keep="last")]
-        except Exception:
-            pass
-    try:
-        r = requests.get(f"https://stooq.com/q/d/l/?s={ticker.lower()}.us&i=d", headers=WEB_HEADERS, timeout=20)
-        if r.status_code == 200 and r.text.startswith("Date"):
-            df = pd.read_csv(io.StringIO(r.text), parse_dates=["Date"])
-            return pd.Series(df["Close"].values, index=df["Date"], dtype="float64").dropna()
+def _yahoo(sym):
+    ses = requests.Session()
+    ses.headers.update(WEB_HEADERS)
+    crumb = None
+    try:  # 요즘 Yahoo는 쿠키+crumb를 요구할 때가 있어요
+        ses.get("https://fc.yahoo.com", timeout=10)
+        cr = ses.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=10)
+        if cr.status_code == 200 and cr.text and "<" not in cr.text:
+            crumb = cr.text.strip()
     except Exception:
         pass
-    return pd.Series(dtype="float64")
+    for host in ["query1", "query2"]:
+        params = {"range": "max", "interval": "1d"}
+        if crumb:
+            params["crumb"] = crumb
+        r = ses.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{sym}", params=params, timeout=20)
+        if r.status_code != 200:
+            continue
+        res = r.json()["chart"]["result"][0]
+        ts = res.get("timestamp") or []
+        ind = res["indicators"]
+        close = (ind.get("adjclose") or [{}])[0].get("adjclose") or ind["quote"][0]["close"]
+        s = pd.Series(close, index=pd.to_datetime(ts, unit="s").normalize(), dtype="float64").dropna()
+        if len(s):
+            return s
+    return None
+
+
+def _nasdaq(sym):
+    h = dict(WEB_HEADERS, **{"Accept": "application/json, text/plain, */*", "Origin": "https://www.nasdaq.com",
+                             "Referer": "https://www.nasdaq.com/"})
+    today = dt.date.today()
+    r = requests.get(f"https://api.nasdaq.com/api/quote/{sym}/historical",
+                     params={"assetclass": "stocks", "fromdate": f"{today.year - 10}-01-01",
+                             "todate": today.isoformat(), "limit": 9999}, headers=h, timeout=25)
+    if r.status_code != 200:
+        return None
+    rows = (((r.json() or {}).get("data") or {}).get("tradesTable") or {}).get("rows") or []
+    if not rows:
+        return None
+    idx = pd.to_datetime([x["date"] for x in rows], format="%m/%d/%Y")
+    val = [float(str(x["close"]).replace("$", "").replace(",", "")) for x in rows]
+    return pd.Series(val, index=idx, dtype="float64").sort_index()
+
+
+def _stooq(sym):
+    r = requests.get(f"https://stooq.com/q/d/l/?s={sym.lower()}.us&i=d", headers=WEB_HEADERS, timeout=20)
+    if r.status_code == 200 and r.text.startswith("Date"):
+        df = pd.read_csv(io.StringIO(r.text), parse_dates=["Date"])
+        return pd.Series(df["Close"].values, index=df["Date"], dtype="float64").dropna()
+    return None
+
+
+@st.cache_data(ttl=60 * 30, show_spinner=False)
+def price_history(ticker):
+    """일별 종가 전체와 출처. 세 곳(Yahoo → Nasdaq → Stooq)을 차례로 시도해요.
+    전부 실패하면 오류를 내서, 실패한 결과가 30분 동안 저장되지 않게 해요."""
+    if TEST_DIR:
+        return _fake_prices(ticker), "시험 데이터"
+    sym = ticker.replace(".", "-")
+    for name, fn in [("Yahoo", _yahoo), ("Nasdaq", _nasdaq), ("Stooq", _stooq)]:
+        try:
+            s = fn(sym)
+            if s is not None and len(s):
+                s = s[~s.index.duplicated(keep="last")].sort_index()
+                return s, name
+        except Exception:
+            pass
+    raise RuntimeError("주가를 받아오지 못했어요")
+
+
+@st.cache_data(ttl=60 * 60, show_spinner=False)
+def usd_krw():
+    """오늘 1달러 = 몇 원인지 (무료 환율 사이트 2곳 → 안 되면 Yahoo)"""
+    if TEST_DIR:
+        return 1400.0, "시험 데이터", dt.date.today().isoformat()
+    try:
+        r = requests.get("https://api.frankfurter.app/latest", params={"from": "USD", "to": "KRW"}, timeout=10)
+        if r.status_code == 200:
+            j = r.json()
+            return float(j["rates"]["KRW"]), "유럽중앙은행(Frankfurter)", j.get("date", "")
+    except Exception:
+        pass
+    try:
+        r = requests.get("https://open.er-api.com/v6/latest/USD", timeout=10)
+        if r.status_code == 200:
+            j = r.json()
+            return float(j["rates"]["KRW"]), "ExchangeRate-API", j.get("time_last_update_utc", "")[:16]
+    except Exception:
+        pass
+    s = _yahoo("KRW=X")
+    if s is not None and len(s):
+        return float(s.iloc[-1]), "Yahoo", f"{s.index[-1]:%Y-%m-%d}"
+    raise RuntimeError("환율을 받아오지 못했어요")
 
 
 # ─── 뉴스 (무료: Google 뉴스 RSS) ───
@@ -682,8 +1025,8 @@ def _chart(kind, series_by_co, unit, xfmt, key, n, height, legend=True):
             continue
         has = True
         x = [xfmt(d) for d in s.index]
-        y = (s / 1e8) if unit == "억" else (s * 100)
-        ht = "%{y:,.1f}" + ("억 달러" if unit == "억" else "%")
+        y = (s * fx() / 1e8) if unit == "억" else (s * 100)
+        ht = "%{y:,.1f}" + (unit_label() if unit == "억" else "%")
         if kind == "bar":
             fig.add_bar(x=x, y=y, name=c["ticker"], marker_color=c["color"], hovertemplate=ht)
         else:
@@ -715,8 +1058,8 @@ def nav(label, options, key):
 # ─────────────────────────────────────────────
 # 화면: 회사 고르기
 # ─────────────────────────────────────────────
-st.markdown("# 📊 주식 재무 비교")
-st.markdown("<div class='sub'>최대 3개 회사를 골라 돈을 얼마나 벌고, 쓰고, 남기는지 비교해요 · 데이터: SEC 공시(무료)</div>",
+st.markdown("# 📊 Company Finance comparing")
+st.markdown("<div class='sub'>미국·한국 회사를 최대 3개 골라 돈을 얼마나 벌고, 쓰고, 남기는지 비교해요 · 데이터: SEC·DART 공시(무료)</div>",
             unsafe_allow_html=True)
 
 try:
@@ -726,65 +1069,195 @@ except Exception as e:
     st.error(f"SEC에서 회사 목록을 못 받아왔어요. 인터넷 연결을 확인하고 새로고침(F5) 해 주세요.\n\n자세한 내용: {e}")
     st.stop()
 
-def find_company(word):
-    """티커를 정확히 넣으면 그 회사 하나만. 회사 이름을 넣으면 가장 큰 회사 하나만 골라요."""
-    w = word.strip()
-    hit = tickers[tickers["ticker"] == w.upper().replace(" ", "")]
+KO_NAMES = {
+    "애플": "AAPL", "마이크로소프트": "MSFT", "마소": "MSFT", "엔비디아": "NVDA", "아마존": "AMZN", "구글": "GOOGL",
+    "알파벳": "GOOGL", "메타": "META", "페이스북": "META", "테슬라": "TSLA", "브로드컴": "AVGO", "버크셔해서웨이": "BRK-B",
+    "버크셔": "BRK-B", "일라이릴리": "LLY", "릴리": "LLY", "비자": "V", "마스터카드": "MA", "제이피모건": "JPM",
+    "JP모건": "JPM", "월마트": "WMT", "엑슨모빌": "XOM", "유나이티드헬스": "UNH", "존슨앤존슨": "JNJ", "프록터앤갬블": "PG",
+    "홈디포": "HD", "코스트코": "COST", "넷플릭스": "NFLX", "오라클": "ORCL", "어도비": "ADBE", "세일즈포스": "CRM",
+    "에이엠디": "AMD", "인텔": "INTC", "퀄컴": "QCOM", "마이크론": "MU", "텍사스인스트루먼트": "TXN",
+    "어플라이드머티리얼즈": "AMAT", "램리서치": "LRCX", "케이엘에이": "KLAC", "팔란티어": "PLTR", "코어위브": "CRWV",
+    "아이온큐": "IONQ", "리게티컴퓨팅": "RGTI", "리게티": "RGTI", "디웨이브": "QBTS", "퀀텀컴퓨팅": "QUBT",
+    "슈퍼마이크로": "SMCI", "델": "DELL", "아이비엠": "IBM", "시스코": "CSCO", "코카콜라": "KO", "펩시코": "PEP",
+    "펩시": "PEP", "맥도날드": "MCD", "스타벅스": "SBUX", "나이키": "NKE", "디즈니": "DIS", "보잉": "BA",
+    "록히드마틴": "LMT", "캐터필러": "CAT", "쉐브론": "CVX", "화이자": "PFE", "모더나": "MRNA", "머크": "MRK",
+    "애브비": "ABBV", "뱅크오브아메리카": "BAC", "골드만삭스": "GS", "모건스탠리": "MS", "웰스파고": "WFC",
+    "페이팔": "PYPL", "우버": "UBER", "에어비앤비": "ABNB", "로블록스": "RBLX", "코인베이스": "COIN", "로빈후드": "HOOD",
+    "마이크로스트래티지": "MSTR", "스트래티지": "MSTR", "리비안": "RIVN", "루시드": "LCID", "알리바바": "BABA",
+    "쿠팡": "CPNG", "크라우드스트라이크": "CRWD", "팔로알토": "PANW", "스노우플레이크": "SNOW", "데이터독": "DDOG",
+    "아리스타": "ANET", "마벨": "MRVL", "버티브": "VRT", "비스트라": "VST", "컨스텔레이션에너지": "CEG", "오클로": "OKLO",
+    "뉴스케일": "SMR", "로켓랩": "RKLB", "아처": "ACHR", "조비": "JOBY", "사운드하운드": "SOUN", "빅베어": "BBAI",
+    "템퍼스": "TEM", "레딧": "RDDT", "듀오링고": "DUOL", "앱러빈": "APP", "소파이": "SOFI", "어펌": "AFRM",
+    "마라톤디지털": "MARA", "라이엇": "RIOT", "서클": "CRCL", "유니티": "U", "제너럴모터스": "GM", "지엠": "GM",
+    "포드": "F", "쓰리엠": "MMM", "제너럴일렉트릭": "GE", "아메리칸익스프레스": "AXP", "아멕스": "AXP", "블랙록": "BLK",
+    "버라이즌": "VZ", "에이티앤티": "T", "티모바일": "TMUS", "컴캐스트": "CMCSA", "인튜이트": "INTU", "서비스나우": "NOW",
+    "워크데이": "WDAY", "줌": "ZM", "도큐사인": "DOCU", "핀터레스트": "PINS", "스냅": "SNAP", "이베이": "EBAY",
+    "타깃": "TGT", "룰루레몬": "LULU", "치폴레": "CMG", "버텍스": "VRTX", "인튜이티브서지컬": "ISRG", "에이에스엠엘": "ASML",
+    "ASML": "ASML", "아스트라제네카": "AZN", "샤오미": "XIACY", "아마존닷컴": "AMZN", "알파벳A": "GOOGL",
+    "구글C": "GOOG", "넥스트에라": "NEE", "듀크에너지": "DUK", "유나이티드파슬": "UPS", "페덱스": "FDX",
+    "블록": "XYZ", "스퀘어": "XYZ", "쇼피파이": "SHOP", "몽고디비": "MDB", "클라우드플레어": "NET", "지스케일러": "ZS",
+    "옥타": "OKTA", "트윌리오": "TWLO", "엔페이즈": "ENPH", "퍼스트솔라": "FSLR", "아이렌": "IREN", "갤럭시디지털": "GLXY",
+    "비트마인": "BMNR", "써클": "CRCL", "엑손모빌": "XOM", "존슨앤드존슨": "JNJ", "피앤지": "PG", "코카": "KO",
+}
+
+
+def has_hangul(t):
+    return any("가" <= ch <= "힣" for ch in t)
+
+
+def find_kr(w):
+    """국내 상장사 찾기: 종목코드 6자리 또는 한글 회사 이름"""
+    if not (dart_key() or TEST_DIR):
+        return None, []
+    try:
+        kr = kr_table()
+    except Exception:
+        return None, []
+    if not len(kr):
+        return None, []
+    key = w.replace(" ", "")
+    if re.fullmatch(r"\d{6}", key):
+        hit = kr[kr["code"] == key]
+        return (hit.iloc[0], []) if len(hit) else (None, [])
+    nm = kr["name"].str.replace(" ", "", regex=False)
+    hit = kr[nm.str.lower() == key.lower()]
     if len(hit):
         return hit.iloc[0], []
+    cand = kr[nm.str.startswith(key)]
+    if not len(cand) and len(key) >= 2:
+        cand = kr[nm.str.contains(key, regex=False)]
+    if len(cand):
+        cand = cand.assign(_l=cand["name"].str.len()).sort_values("_l")
+        return cand.iloc[0], cand.iloc[1:4]["name"].tolist()
+    return None, []
+
+
+def find_company(word):
+    """티커를 정확히 넣으면 그 회사 하나만. 회사 이름(영어·한글)을 넣으면 가장 맞는 회사 하나만 골라요.
+    결과의 market: 'US'(미국) 또는 'KR'(한국)"""
+    w = word.strip()
+    if re.fullmatch(r"\d{6}", w.replace(" ", "")):
+        row, others = find_kr(w)
+        return (dict(row, market="KR") if row is not None else None), others
+    if has_hangul(w):
+        key = w.replace(" ", "")
+        if key in KO_NAMES:  # 미국 회사 한글 이름이 정확히 맞으면 미국 회사
+            hit = tickers[tickers["ticker"] == KO_NAMES[key]]
+            if len(hit):
+                return dict(hit.iloc[0], market="US"), []
+        row, others = find_kr(w)  # 그다음 한국 회사
+        if row is not None:
+            return dict(row, market="KR"), others
+        key = w.replace(" ", "")
+        cands = [k for k in KO_NAMES if k == key] or [k for k in KO_NAMES if k.startswith(key)] \
+            or [k for k in KO_NAMES if key in k]
+        for k in cands:
+            hit = tickers[tickers["ticker"] == KO_NAMES[k]]
+            if len(hit):
+                others = list(dict.fromkeys(KO_NAMES[x] for x in cands if KO_NAMES[x] != KO_NAMES[k]))[:3]
+                return dict(hit.iloc[0], market="US"), others
+        return None, []
+    hit = tickers[tickers["ticker"] == w.upper().replace(" ", "")]
+    if len(hit):
+        return dict(hit.iloc[0], market="US"), []
     low = tickers["name"].str.lower()
     cand = tickers[low.str.startswith(w.lower())]
     if not len(cand):
         cand = tickers[low.str.contains(w.lower(), regex=False)]
     if len(cand):
-        return cand.iloc[0], cand.iloc[1:4]["ticker"].tolist()
+        return dict(cand.iloc[0], market="US"), cand.iloc[1:4]["ticker"].tolist()
     return None, []
 
 
 q_raw = st.text_input("회사 검색", key="tick_in", label_visibility="collapsed",
-                      placeholder="🔎 티커 입력 (예: NVDA) · 비교하려면 쉼표로 최대 3개 (예: NVDA, AMD)")
+                      placeholder="🔎 회사 이름·티커·종목코드 (예: 엔비디아, NVDA, 삼성전자, 005930) · 쉼표로 최대 3개")
 picked, notes = [], []
 for word in [w for w in q_raw.replace("，", ",").split(",") if w.strip()][:3]:
     row, others = find_company(word)
     if row is None:
-        notes.append(f"'{word.strip()}'에 맞는 회사를 못 찾았어요. 티커를 확인해 주세요.")
-    elif row["ticker"] not in [p["ticker"] for p in picked]:
-        picked.append(row)
-        if row["ticker"] != word.strip().upper():
-            notes.append(f"'{word.strip()}' → **{row['ticker']}** ({row['name']})로 찾았어요."
-                         + (f" 다른 회사라면 티커로 넣어 주세요: {', '.join(others)}" if others else ""))
+        if (has_hangul(word) or re.fullmatch(r"\d{6}", word.strip())) and not (dart_key() or TEST_DIR):
+            notes.append(f"'{word.strip()}': 한국 회사를 찾으려면 DART 인증키가 필요해요 (Streamlit 설정 → Secrets).")
+        else:
+            notes.append(f"'{word.strip()}'에 맞는 회사를 못 찾았어요. 미국 주식은 티커(예: NVDA), "
+                         "한국 주식은 회사 이름(예: 삼성전자)이나 종목코드 6자리(예: 005930)로 넣어 주세요.")
+    else:
+        label = row["ticker"] if row["market"] == "US" else row["name"]
+        if label not in [p.get("label") for p in picked]:
+            row["label"] = label
+            picked.append(row)
+            if row["market"] == "KR":
+                if row["name"].replace(" ", "") != word.strip().replace(" ", ""):
+                    notes.append(f"'{word.strip()}' → **{row['name']}** ({row['code']}, 한국)로 찾았어요."
+                                 + (f" 다른 회사라면 정확한 이름으로: {', '.join(others)}" if others else ""))
+            elif row["ticker"] != word.strip().upper():
+                notes.append(f"'{word.strip()}' → **{row['ticker']}** ({row['name']})로 찾았어요."
+                             + (f" 다른 회사라면 티커로 넣어 주세요: {', '.join(others)}" if others else ""))
 for n in notes:
     st.caption(n)
+
+try:
+    _rate, _src, _when = usd_krw()
+except Exception:
+    _rate, _src, _when = None, None, None
+has_kr = any(p["market"] == "KR" for p in picked)
+if has_kr and not st.session_state.get("_krw_auto"):  # 한국 회사를 처음 고르면 원화 보기를 자동으로 켜요
+    st.session_state["krw"] = True
+    st.session_state["_krw_auto"] = True
+fx_cols = st.columns([1, 3])
+CUR["krw"] = fx_cols[0].toggle("₩ 원화로 보기", key="krw")
+KR_RATE = _rate or st.session_state.get("manual_rate") or 1400.0
+if CUR["krw"]:
+    if _rate:
+        CUR["rate"] = _rate
+        fx_cols[1].caption(f"오늘 환율 1달러 = **{_rate:,.1f}원** ({_src}, {_when}) · 모든 달러 금액을 이 환율로 바꿔 보여줘요.")
+    else:
+        CUR["rate"] = fx_cols[1].number_input("환율을 못 받아왔어요. 1달러 = 몇 원? (직접 입력)", min_value=100.0,
+                                              value=1400.0, step=1.0, key="manual_rate")
+        KR_RATE = CUR["rate"]
+elif has_kr:
+    fx_cols[1].caption(f"한국 회사 금액은 오늘 환율(1달러 = {KR_RATE:,.0f}원)로 달러로 바꿔 보여줘요.")
 with st.expander("⚙️ 설정 · 주가 직접 입력 · 새로 받기"):
     st.caption("주가는 자동으로 받아와요. 안 나오면 직접 입력하세요 (0이면 자동).")
     manual_price = {}
     pcols = st.columns(max(1, len(picked)))
     for col, r in zip(pcols, picked):
-        t = r["ticker"]
-        manual_price[t] = col.number_input(f"{t} 주가 ($)", min_value=0.0, value=0.0, step=0.1, key=f"p_{t}")
+        t = r["label"]
+        manual_price[t] = col.number_input(f"{t} 1주 가격 ({'원' if r['market'] == 'KR' else '달러'})", min_value=0.0, value=0.0, step=0.1, key=f"p_{t}")
     if st.button("🔄 데이터 새로 받기"):
         st.cache_data.clear()
         st.rerun()
     st.caption("재무 데이터는 12시간, 주가는 30분 동안 저장해 두고 다시 써요.")
 
 if not picked:
-    st.info("☝️ 위 검색창에 보고 싶은 회사의 티커를 넣고 엔터를 눌러 주세요. (예: NVDA)")
+    st.info("☝️ 위 검색창에 회사 이름이나 티커를 넣고 엔터를 눌러 주세요. (예: 엔비디아, 삼성전자, NVDA, 005930)")
     st.stop()
 
 companies, mets = [], []
 for r in picked:
-    row = SimpleNamespace(ticker=str(r["ticker"]), name=str(r["name"]), cik=int(r["cik"]))
-    with st.spinner(f"{row.ticker} 데이터를 받아오는 중이에요..."):
+    kr = r["market"] == "KR"
+    label = r["label"]
+    with st.spinner(f"{label} 데이터를 받아오는 중이에요..." + (" (한국 회사는 처음에 30초쯤 걸려요)" if kr else "")):
         try:
-            c = load_company(row.cik, row.ticker, row.name)
+            if kr:
+                c = load_company_kr(str(r["corp_code"]), str(r["name"]), str(r["code"]))
+            else:
+                c = load_company(int(r["cik"]), str(r["ticker"]), str(r["name"]))
         except Exception as e:
             c = {"ok": False, "msg": f"데이터를 받아오지 못했어요: {e}"}
     if not c["ok"]:
-        st.warning(f"**{row.ticker}**: {c['msg']}")
+        st.warning(f"**{label}**: {c['msg']}")
         continue
-    hist = price_history(row.ticker)
+    try:
+        hist, c["hist_src"] = price_history_kr(str(r["code"])) if kr else price_history(str(r["ticker"]))
+    except Exception:
+        hist, c["hist_src"] = pd.Series(dtype="float64"), None
+    mp = manual_price.get(label)
+    if kr:  # 원 → 달러 (화면에서 원화로 보기를 켜면 다시 원으로 보여요)
+        c = to_usd(c, KR_RATE)
+        hist = hist / KR_RATE
+        mp = mp / KR_RATE if mp else mp
     c["hist"] = hist
-    price = manual_price.get(row.ticker) or (float(hist.iloc[-1]) if len(hist) else None)
+    price = mp or (float(hist.iloc[-1]) if len(hist) else None)
     c["color"] = COLORS[len(companies) % 3]
     companies.append(c)
     mets.append(metrics(c, price))
@@ -814,6 +1287,8 @@ if section == "한눈에":
         cards.append(
             f"<div class='card'><div class='tk'>{dot(c)}{html.escape(c['ticker'])}</div>"
             f"<div class='nm'>{html.escape(c['name'])}</div>"
+            + row_html("1주 가격", price_fmt(m["price"]), "price")
+            + row_html("시가총액", money(m["mktcap"]), "mktcap")
             + row_html(f"{m['basis']} 매출", money(m["rev"]), "ttm_rev")
             + row_html("매출 성장률 (1년 전보다)", pct(m["rev_growth"], True), "rev_growth", sign_cls(m["rev_growth"]))
             + row_html("영업이익률", pct(m["op_margin"]), "op_margin", sign_cls(m["op_margin"]))
@@ -841,21 +1316,22 @@ if section == "한눈에":
         for lab, v in [("순이익", ni), ("+ 감가상각", da), ("+ 주식보상", sbc)]:
             if isnum(v):
                 xs.append(lab)
-                ys.append(v / 1e8)
+                ys.append(v * fx() / 1e8)
                 ms.append("relative")
         xs += ["+ 운전자본·기타", "= 영업현금흐름", "− 설비투자", "= 잉여현금흐름"]
-        ys += [other / 1e8, 0, -capex / 1e8, 0]
+        r8 = fx() / 1e8
+        ys += [other * r8, 0, -capex * r8, 0]
         ms += ["relative", "total", "relative", "total"]
-        txt = [f"{v:,.1f}" for v in ys[:-4]] + [f"{other / 1e8:,.1f}", f"{ocf / 1e8:,.1f}", f"{-capex / 1e8:,.1f}",
-                                                f"{(ocf - capex) / 1e8:,.1f}"]
+        txt = [f"{v:,.1f}" for v in ys[:-4]] + [f"{other * r8:,.1f}", f"{ocf * r8:,.1f}", f"{-capex * r8:,.1f}",
+                                                f"{(ocf - capex) * r8:,.1f}"]
         fig = go.Figure(go.Waterfall(x=xs, y=ys, measure=ms, connector=dict(line=dict(color="#d1d5db", width=1)),
                                      increasing=dict(marker=dict(color="#34a37a")),
                                      decreasing=dict(marker=dict(color="#e06363")),
                                      totals=dict(marker=dict(color=c["color"])),
                                      text=txt, textposition="outside",
-                                     hovertemplate="%{x}<br>%{text}억 달러<extra></extra>"))
+                                     hovertemplate="%{x}<br>%{text}" + unit_label() + "<extra></extra>"))
         base_layout(fig, "", 340)
-        fig.update_layout(showlegend=False, hovermode="closest", yaxis=dict(title="억 달러"))
+        fig.update_layout(showlegend=False, hovermode="closest", yaxis=dict(title=unit_label()))
         st.plotly_chart(fig, width="stretch", config=PLOT_CFG, key=f"wf_{tk}")
 
         # 쉬운 요약 문장
@@ -942,7 +1418,7 @@ if section == "비율 비교":
         body += (f"<tr><td><details><summary><span class='lbl'>{html.escape(name)}</span></summary>"
                  f"{explain_html(key)}</details></td>{cells}</tr>")
     st.markdown(f"<table class='rt'>{head}{body}</table>", unsafe_allow_html=True)
-    pr = " · ".join(f"{c['ticker']} {('$' + format(m['price'], ',.2f')) if isnum(m['price']) else '주가 없음'}"
+    pr = " · ".join(f"{c['ticker']} {price_fmt(m['price']) if isnum(m['price']) else '주가 없음'}"
                     for c, m in zip(companies, mets))
     st.caption(f"계산에 쓴 주가: {pr}. 주가가 없으면 맨 위 ⚙️ 설정에서 직접 입력할 수 있어요.")
 
@@ -956,17 +1432,17 @@ if section == "추세":
                 unsafe_allow_html=True)
     explain("ttm", "ⓘ 최근 12개월(TTM)이란?")
     sep_toggle()
-    st.markdown("**매출 (억 달러)**")
+    st.markdown(f"**매출 ({unit_label()})**")
     chart("line", [(c, c["ttm_s"].get("rev")) for c in companies], "억", key="ttm_rev")
     st.markdown("**순이익률 (%)**")
     chart("line", [(c, ratio_s(c["ttm"], "ni")) for c in companies], "%", key="ttm_nm")
-    st.markdown("**잉여현금흐름 (억 달러)**")
+    st.markdown(f"**잉여현금흐름 ({unit_label()})**")
     chart("bar", [(c, c["ttm_s"].get("fcf")) for c in companies], "억", key="ttm_fcf")
 
     st.markdown("### 해마다 어떻게 변했나")
-    st.markdown("**연간 매출 (억 달러)**")
+    st.markdown(f"**연간 매출 ({unit_label()})**")
     chart("bar", [(c, c["a"].get("rev")) for c in companies], "억", xfmt=year_fmt, n=6, key="a_rev")
-    st.markdown("**연간 순이익 (억 달러)**")
+    st.markdown(f"**연간 순이익 ({unit_label()})**")
     chart("bar", [(c, c["a"].get("ni")) for c in companies], "억", xfmt=year_fmt, n=6, key="a_ni")
     st.markdown("**연간 영업이익률 (%)**")
     chart("line", [(c, ratio_s(c["a"], "op")) for c in companies], "%", xfmt=year_fmt, n=6, key="a_om")
@@ -997,12 +1473,12 @@ if section == "분기":
     st.markdown("### 분기 추이 (3개월마다)")
     explain("quarter", "ⓘ 분기란?")
     sep_toggle()
-    st.markdown("**분기 매출 (억 달러)**")
+    st.markdown(f"**분기 매출 ({unit_label()})**")
     chart("bar", [(c, c["q"].get("rev")) for c in companies], "억", key="q_rev")
     st.markdown("**분기 영업이익률 (%)**")
     chart("line", [(c, ratio_s(c["q"], "op")) for c in companies], "%", key="q_om")
     st.caption("영업이익률이 -100%보다 낮으면 매출보다 비용이 훨씬 큰, 아직 초기인 회사예요.")
-    st.markdown("**분기 순이익 (억 달러)**")
+    st.markdown(f"**분기 순이익 ({unit_label()})**")
     chart("bar", [(c, c["q"].get("ni")) for c in companies], "억", key="q_ni")
     with st.expander("📋 분기 숫자 표 보기"):
         for c in companies:
@@ -1047,7 +1523,7 @@ if section == "현금흐름":
             + "<div style='margin-top:8px;font-size:.88rem;line-height:1.8'>"
             + "".join(f"{light(ok)} {html.escape(t)}<br>" for ok, t in checks) + "</div></div>")
     st.markdown("<div class='cards'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
-    st.markdown("**분기별 잉여현금흐름 (억 달러)**")
+    st.markdown(f"**분기별 잉여현금흐름 ({unit_label()})**")
     sep_toggle()
     chart("bar", [(c, c["q"].get("fcf")) for c in companies], "억", key="q_fcf")
 
@@ -1058,7 +1534,7 @@ if section == "현금흐름":
 if section == "주가":
     st.markdown("### 주가 흐름")
     mode = nav("기간", ["일별", "주별", "월별", "연별"], "pmode")
-    view = nav("보기", ["변화율(%)로 비교", "실제 가격($)"], "pview")
+    view = nav("보기", ["변화율(%)로 비교", "실제 가격"], "pview")
     cfg = {"일별": (None, 130, "%m/%d"), "주별": ("W-FRI", 104, "%y/%m/%d"),
            "월별": ("ME", 120, "%y년 %m월"), "연별": ("YE", 30, "%Y년")}[mode]
     fig, rows, has = go.Figure(), [], False
@@ -1071,21 +1547,24 @@ if section == "주가":
         if len(s) < 2:
             continue
         has = True
-        y = (s / s.iloc[0] - 1) * 100 if view.startswith("변화율") else s
+        y = (s / s.iloc[0] - 1) * 100 if view.startswith("변화율") else s * fx()
         fig.add_scatter(x=s.index, y=y, name=c["ticker"], mode="lines", line=dict(color=c["color"], width=2.2),
-                        hovertemplate=("%{y:+,.1f}%" if view.startswith("변화율") else "$%{y:,.2f}"))
+                        hovertemplate=("%{y:+,.1f}%" if view.startswith("변화율")
+                                       else ("%{y:,.0f}원" if fx() != 1.0 else "$%{y:,.2f}")))
         chg = s.pct_change().dropna()
-        rows.append({"회사": c["ticker"], "지금 가격": f"${s.iloc[-1]:,.2f}",
+        rows.append({"회사": c["ticker"], "1주 가격": price_fmt(float(s.iloc[-1])),
                      "기간 시작": f"{s.index[0]:%Y-%m-%d}", "기간 수익률": pct(s.iloc[-1] / s.iloc[0] - 1, True),
                      f"가장 많이 오른 {mode[0]}": pct(chg.max(), True) if len(chg) else "—",
                      f"가장 많이 내린 {mode[0]}": pct(chg.min(), True) if len(chg) else "—"})
     if not has:
-        st.info("주가를 받아오지 못했어요. 인터넷 연결을 확인하거나 잠시 뒤 다시 시도해 주세요.")
+        st.info("주가를 받아오지 못했어요. 잠시 뒤 ⚙️ 설정 → '데이터 새로 받기'를 눌러 보세요.")
     else:
         base_layout(fig, "%" if view.startswith("변화율") else "", 380)
         fig.update_xaxes(type="date", tickformat=cfg[2])
         st.plotly_chart(fig, width="stretch", config=PLOT_CFG, key=f"px_{mode}_{view}")
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        srcs = " · ".join(f"{c['ticker']}: {c.get('hist_src') or '없음'}" for c in companies)
+        st.caption(f"주가 출처 → {srcs}" + (" · 원화는 오늘 환율로 바꾼 값이에요." if fx() != 1.0 else ""))
         st.caption({"일별": "최근 약 6개월, 하루하루 종가예요.", "주별": "최근 약 2년, 매주 금요일 종가예요.",
                     "월별": "최근 약 10년, 매달 마지막 날 종가예요.", "연별": "상장 이후 매년 마지막 날 종가예요."}[mode]
                    + " '변화율'은 기간 첫날을 0%로 놓고 얼마나 오르내렸는지 보여줘서, 가격이 다른 회사끼리 비교하기 좋아요.")
@@ -1166,11 +1645,27 @@ if section == "뉴스·공시":
                     "가게에 위생 점검이 나오거나 손님이 소송을 건 것과 같아요.")
 
     st.markdown("### 최근 공시")
-    st.markdown("<div class='muted'>회사가 SEC에 직접 낸 공식 문서예요. 누르면 원문(영어)이 열려요.</div>", unsafe_allow_html=True)
+    st.markdown("<div class='muted'>회사가 직접 낸 공식 문서예요. 미국은 SEC(영어), 한국은 DART(한글) 원문이 열려요.</div>",
+                unsafe_allow_html=True)
     cols = st.columns(len(companies))
     for col, c in zip(cols, companies):
         with col:
             st.markdown(f"**{dot(c)}{html.escape(c['ticker'])}**", unsafe_allow_html=True)
+            if c.get("market") == "KR":
+                try:
+                    lst = load_filings_kr(c["corp_code"])
+                except Exception as e:
+                    st.write(f"공시 목록을 못 받아왔어요: {e}")
+                    continue
+                out = ""
+                for it in lst[:8]:
+                    url = f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={it.get('rcept_no', '')}"
+                    d = str(it.get("rcept_dt", ""))
+                    out += (f"<div class='news'><a href='{html.escape(url)}' target='_blank'>"
+                            f"{html.escape(str(it.get('report_nm', '')).strip())}</a>"
+                            f"<div class='muted'>{d[:4]}-{d[4:6]}-{d[6:]} · DART</div></div>")
+                st.markdown(out or "최근 1년 공시가 없어요.", unsafe_allow_html=True)
+                continue
             try:
                 f = load_filings(c["cik"])
             except Exception as e:
@@ -1194,4 +1689,5 @@ if section == "뉴스·공시":
             st.markdown(out, unsafe_allow_html=True)
 
 st.markdown("<div class='muted' style='margin-top:2rem'>⚠️ 공부용 프로그램이에요. 투자 결정은 본인 판단으로 해 주세요. "
-            "SEC 자료를 자동으로 읽기 때문에 일부 숫자가 비거나 조금 다를 수 있어요.</div>", unsafe_allow_html=True)
+            "SEC·DART 자료를 자동으로 읽기 때문에 일부 숫자가 비거나 조금 다를 수 있어요. "
+            "한국 회사 숫자를 달러로 볼 땐 오늘 환율로 바꾼 값이에요.</div>", unsafe_allow_html=True)
