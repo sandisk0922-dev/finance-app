@@ -26,6 +26,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 # ─────────────────────────────────────────────
 # 기본 설정
@@ -80,6 +81,8 @@ table.rt tr.grp td { background: rgba(128,128,128,.1); font-weight: 650; font-si
 .tag.pol { background: #eef2ff; color: #4338ca; } .tag.risk { background: #fef2f2; color: #b91c1c; } .tag.biz { background: #ecfdf5; color: #047857; }
 .flow { font-size: .9rem; line-height: 1.9; }
 .flow b { font-variant-numeric: tabular-nums; }
+.block-container { padding-bottom: 5rem !important; }
+.st-key-calcjs { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden; opacity: 0; pointer-events: none; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -129,15 +132,21 @@ TERMS = {
                      "1배보다 작으면 번 돈으로 이자도 못 내는 상태예요. 적자면 '—'로 나와요."),
     "price": ("1주 가격", "주식 1주를 사려면 내야 하는 돈이에요. 가장 최근 거래일의 마지막 가격(종가)이에요.",
               "떡볶이 가게를 1,000조각으로 나눴을 때, 그중 1조각의 가격이에요.",
-              "1주 가격만으로 비싼지 싼지는 몰라요. 회사가 버는 돈과 같이 봐야 해요 (P/S, P/B 참고)."),
+              "1주 가격만으로 비싼지 싼지는 몰라요. 회사가 버는 돈과 같이 봐야 해요 (PER, PBR, PSR 참고)."),
     "mktcap": ("시가총액", "주식 가격 × 주식 수. 시장이 이 회사를 통째로 얼마로 보는지예요.",
                "떡볶이 가게를 통째로 사려면 내야 하는 돈이에요.", "주가가 매일 바뀌어서 시가총액도 매일 바뀌어요."),
-    "ps": ("P/S (주가매출비율)", "시가총액 ÷ 최근 12개월 매출이에요.",
-           "1년에 1억 원 파는 가게를 10억 원에 사면 10배예요.",
-           "높을수록 '앞으로 크게 클 거야'라는 기대가 많이 붙은 거예요."),
-    "pb": ("P/B (주가순자산비율)", "시가총액 ÷ 순자산(자산 − 빚)이에요.",
-           "가게를 정리하면 1억 원이 남는데, 가게 값이 5억 원이면 5배예요.",
-           "1배 근처면 '가진 것만큼', 높을수록 미래 기대가 많이 붙은 가격이에요."),
+    "ps": ("PSR (주가매출비율)", "회사 몸값(시가총액)이 1년 매출의 몇 배인지예요. 시가총액 ÷ 최근 12개월 매출.",
+           "1년에 1억 원어치 떡볶이를 파는 가게를 10억 원에 사면 PSR은 10배예요.",
+           "아직 이익이 없는 회사도 비교할 수 있어요. 높을수록 '앞으로 크게 클 거야'라는 기대가 많이 붙은 가격이에요. 같은 업종끼리 비교해요."),
+    "pb": ("PBR (주가순자산비율)", "회사 몸값이 순자산(가진 것 − 빚)의 몇 배인지예요. 시가총액 ÷ 순자산.",
+           "가게를 지금 정리하면 냉장고·튀김기·현금 다 팔고 빚 갚고 1억 원이 남는데, 가게 값이 5억 원이면 PBR은 5배예요.",
+           "1배보다 낮으면 '가진 재산보다 싸게' 팔리는 중이에요(이유가 있을 수 있어요). 높을수록 미래 기대가 많이 붙은 가격이에요."),
+    "pe": ("PER (주가수익비율)", "회사 몸값이 1년 순이익의 몇 배인지예요. 시가총액 ÷ 최근 12개월 순이익.",
+           "1년에 1억 원 남기는 가게를 15억 원에 사면 PER은 15배예요. 지금 이익 그대로라면 본전 찾는 데 15년 걸린다는 뜻이에요.",
+           "낮을수록 버는 돈에 비해 싼 편, 높을수록 기대가 큰 편이에요. 적자 회사는 계산할 수 없어서 '적자'로 보여줘요."),
+    "roe": ("ROE (자기자본이익률)", "주인(주주)이 넣은 돈으로 1년에 몇 %를 벌었는지예요. 순이익 ÷ 순자산.",
+            "사장님 돈 1억 원으로 가게를 차려서 1년에 2,000만 원을 남기면 ROE는 20%예요.",
+            "높을수록 돈을 잘 굴리는 회사예요. 보통 10~15%보다 높으면 좋은 편이에요. 빚이 아주 많으면 ROE가 부풀려질 수 있어요."),
     "runway": ("현금 버틸 기간", "지금처럼 현금이 빠져나가면, 가진 현금+투자자산으로 몇 개월 버틸 수 있는지예요.",
                "매달 100만 원씩 적자인데 비상금이 1,200만 원이면 12개월 버텨요.",
                "잉여현금흐름이 +면 '걱정 적음'이에요. 12개월보다 짧으면 곧 돈을 구해야 해요."),
@@ -512,6 +521,15 @@ def load_filings(cik):
 
 
 
+@st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
+def company_info_us(cik):
+    sub = get_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json") or {}
+    addr = (sub.get("addresses") or {}).get("business") or {}
+    return {"website": (sub.get("website") or "").strip(), "ir": (sub.get("investorWebsite") or "").strip(),
+            "industry": sub.get("sicDescription") or "", "place": ", ".join(x for x in [addr.get("city"), addr.get("stateOrCountryDescription")] if x),
+            "fy_end": sub.get("fiscalYearEnd") or ""}
+
+
 # ─────────────────────────────────────────────
 # 국내 주식 (금융감독원 DART, 무료 인증키 필요)
 # ─────────────────────────────────────────────
@@ -706,6 +724,17 @@ def load_company_kr(corp_code, name, code):
                                           "code": code, "market": "KR"})
 
 
+@st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
+def company_info_kr(corp_code):
+    j = dart_get("company.json", corp_code=corp_code)
+    if j.get("status") != "000":
+        return {}
+    return {"website": (j.get("hm_url") or "").strip(), "ir": (j.get("ir_url") or "").strip(),
+            "industry": f"업종코드 {j.get('induty_code')}" if j.get("induty_code") else "",
+            "place": (j.get("adres") or "").strip(), "ceo": (j.get("ceo_nm") or "").strip(),
+            "fy_end": j.get("acc_mt") or ""}
+
+
 @st.cache_data(ttl=60 * 60 * 6, show_spinner=False)
 def load_filings_kr(corp_code):
     j = dart_get("list.json", corp_code=corp_code, bgn_de=(dt.date.today() - dt.timedelta(days=365)).strftime("%Y%m%d"),
@@ -834,9 +863,14 @@ def price_history(ticker):
     raise RuntimeError("주가를 받아오지 못했어요")
 
 
-@st.cache_data(ttl=60 * 60, show_spinner=False)
-def usd_krw():
-    """오늘 1달러 = 몇 원인지 (무료 환율 사이트 2곳 → 안 되면 Yahoo)"""
+def kst_today():
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
+
+
+@st.cache_data(ttl=60 * 60 * 3, show_spinner=False)
+def usd_krw(day=None):
+    """오늘 1달러 = 몇 원인지 (무료 환율 사이트 2곳 → 안 되면 Yahoo).
+    day(한국 날짜)가 바뀌면 저장해 둔 값을 버리고 새로 받아와요. 같은 날 안에서도 3시간마다 다시 받아요."""
     if TEST_DIR:
         return 1400.0, "시험 데이터", dt.date.today().isoformat()
     try:
@@ -962,6 +996,11 @@ def metrics(c, price):
     m["mktcap"] = price * c["shares"] if isnum(price) and isnum(c["shares"]) else None
     m["ps"] = div(m["mktcap"], pos_rev)
     m["pb"] = div(m["mktcap"], bs["equity"]) if isnum(bs["equity"]) and bs["equity"] > 0 else None
+    if isnum(m["ni"]) and m["ni"] <= 0:
+        m["pe"] = "적자" if isnum(m["mktcap"]) else None
+    else:
+        m["pe"] = div(m["mktcap"], m["ni"])
+    m["roe"] = div(m["ni"], bs["equity"]) if isnum(bs["equity"]) and bs["equity"] > 0 else None
     if isnum(m["fcf"]) and isnum(bs["cash_inv"]):
         m["runway"] = "걱정 적음" if m["fcf"] >= 0 else bs["cash_inv"] / (-m["fcf"] / 12)
     else:
@@ -1058,7 +1097,8 @@ def ratio_s(df, num, den="rev"):
 def nav(label, options, key):
     """화면 위쪽 메뉴 (버튼 모양)"""
     if hasattr(st, "segmented_control"):
-        v = st.segmented_control(label, options, default=options[0], key=key, label_visibility="collapsed")
+        v = st.segmented_control(label, options, default=None if key in st.session_state else options[0], key=key,
+                                label_visibility="collapsed")
         return v or options[0]
     return st.radio(label, options, horizontal=True, key=key, label_visibility="collapsed")
 
@@ -1177,8 +1217,19 @@ def find_company(word):
     return None, []
 
 
+# 직전에 검색한 회사 기억하기: 주소(URL) 끝에 ?q=검색어 를 붙여 두면, 다른 사이트에 갔다가 돌아와도 그대로예요.
+if "tick_in" not in st.session_state:
+    st.session_state["tick_in"] = st.query_params.get("q", "")
+    _sec = st.query_params.get("s")
+    if _sec and "section" not in st.session_state:
+        st.session_state["section"] = _sec
 q_raw = st.text_input("회사 검색", key="tick_in", label_visibility="collapsed",
                       placeholder="🔎 회사 이름·티커·종목코드 (예: 엔비디아, NVDA, 삼성전자, 005930) · 쉼표로 최대 3개")
+if q_raw.strip():
+    if st.query_params.get("q") != q_raw.strip():
+        st.query_params["q"] = q_raw.strip()
+elif "q" in st.query_params:
+    del st.query_params["q"]
 picked, notes = [], []
 for word in [w for w in q_raw.replace("，", ",").split(",") if w.strip()][:3]:
     row, others = find_company(word)
@@ -1204,7 +1255,7 @@ for n in notes:
     st.caption(n)
 
 try:
-    _rate, _src, _when = usd_krw()
+    _rate, _src, _when = usd_krw(kst_today().isoformat())
 except Exception:
     _rate, _src, _when = None, None, None
 has_kr = any(p["market"] == "KR" for p in picked)
@@ -1217,7 +1268,8 @@ KR_RATE = _rate or st.session_state.get("manual_rate") or 1400.0
 if CUR["krw"]:
     if _rate:
         CUR["rate"] = _rate
-        fx_cols[1].caption(f"오늘 환율 1달러 = **{_rate:,.1f}원** ({_src}, {_when}) · 모든 달러 금액을 이 환율로 바꿔 보여줘요.")
+        fx_cols[1].caption(f"오늘({kst_today():%Y-%m-%d}) 환율 1달러 = **{_rate:,.1f}원** · {_src} {_when} 기준 · "
+                              "날짜가 바뀌면 자동으로 새 환율로 바꿔요 (주말·휴일엔 마지막 거래일 환율).")
     else:
         CUR["rate"] = fx_cols[1].number_input("환율을 못 받아왔어요. 1달러 = 몇 원? (직접 입력)", min_value=100.0,
                                               value=1400.0, step=1.0, key="manual_rate")
@@ -1235,6 +1287,118 @@ with st.expander("⚙️ 설정 · 주가 직접 입력 · 새로 받기"):
         st.cache_data.clear()
         st.rerun()
     st.caption("재무 데이터는 12시간, 주가는 30분 동안 저장해 두고 다시 써요.")
+
+# ─────────────────────────────────────────────
+# 🧮 공학용 계산기 (오른쪽 아래 동그란 버튼 → 작은 계산기 창. 휴대폰 안에서만 계산해서 아주 빨라요)
+# ─────────────────────────────────────────────
+CALC_JS = r"""
+<script>
+(function(){
+let P; try { P = window.frameElement ? window.parent : window; P.document.body; } catch (e) { P = window; }
+const D = P.document;
+if (D.getElementById('jb-calc-fab')) return;
+const css = `
+#jb-calc-fab{position:fixed;right:16px;bottom:18px;width:54px;height:54px;border-radius:50%;border:none;z-index:100000;
+  background:#e0464e;color:#fff;font-size:24px;box-shadow:0 6px 18px rgba(0,0,0,.25);cursor:pointer;-webkit-tap-highlight-color:transparent}
+#jb-calc{position:fixed;right:16px;bottom:82px;width:292px;max-width:calc(100vw - 32px);z-index:100000;border-radius:18px;
+  padding:12px;box-shadow:0 10px 34px rgba(0,0,0,.28);font-family:'Pretendard Variable',Pretendard,'Malgun Gothic',sans-serif;
+  background:#fff;color:#111;border:1px solid rgba(128,128,128,.25);display:none;user-select:none;-webkit-user-select:none}
+#jb-calc.open{display:block}
+#jb-calc .top{display:flex;gap:6px;margin-bottom:6px}
+#jb-calc .top button{flex:0 0 auto;font-size:11px;padding:3px 8px;border-radius:99px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit}
+#jb-calc .top button.on{background:#e0464e;color:#fff;border-color:#e0464e}
+#jb-calc .top .x{margin-left:auto;border:none;font-size:16px;padding:0 4px}
+#jb-calc .scr{background:rgba(128,128,128,.10);border-radius:12px;padding:8px 10px;margin-bottom:8px;text-align:right;min-height:56px}
+#jb-calc .ex{font-size:13px;opacity:.65;min-height:18px;word-break:break-all}
+#jb-calc .rs{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;word-break:break-all}
+#jb-calc .kr{font-size:11px;opacity:.6;min-height:14px}
+#jb-calc .g{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+#jb-calc .g button{height:36px;border-radius:10px;border:none;font-size:14px;background:rgba(128,128,128,.12);color:inherit;
+  font-family:inherit;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#jb-calc .g button:active{filter:brightness(.85)}
+#jb-calc .g button.fn{font-size:12px;background:rgba(128,128,128,.07)}
+#jb-calc .g button.op{background:rgba(224,70,78,.14);color:#e0464e;font-weight:700}
+#jb-calc .g button.eq{background:#e0464e;color:#fff;font-weight:700}
+#jb-calc .g button.num{font-size:16px;font-weight:600}
+@media (prefers-color-scheme: dark){#jb-calc{background:#1c1d22;color:#f2f2f2}}
+`;
+const st = D.createElement('style'); st.textContent = css; D.head.appendChild(st);
+const fab = D.createElement('button'); fab.id = 'jb-calc-fab'; fab.textContent = '🧮'; fab.title = '계산기';
+const box = D.createElement('div'); box.id = 'jb-calc';
+box.innerHTML = `<div class="top"><button data-m="deg" class="on">DEG</button><button data-m="rad">RAD</button>
+<button data-m="inv">INV</button><button class="x" data-m="close">✕</button></div>
+<div class="scr"><div class="ex"></div><div class="rs">0</div><div class="kr"></div></div><div class="g"></div>`;
+D.body.appendChild(fab); D.body.appendChild(box);
+const K = [
+ ['sin','fn','SIN('],['cos','fn','COS('],['tan','fn','TAN('],['ln','fn','LN('],['log','fn','LOG('],
+ ['√','fn','SQRT('],['x²','fn','**2'],['xʸ','fn','**'],['π','fn','PI'],['e','fn','EE'],
+ ['(','fn','('],[')','fn',')'],['n!','fn','!'],['%','fn','/100'],['1/x','fn','1/('],
+ ['7','num','7'],['8','num','8'],['9','num','9'],['⌫','op','DEL'],['AC','op','AC'],
+ ['4','num','4'],['5','num','5'],['6','num','6'],['×','op','*'],['÷','op','/'],
+ ['1','num','1'],['2','num','2'],['3','num','3'],['+','op','+'],['−','op','-'],
+ ['0','num','0'],['.','num','.'],['EXP','fn','*10**'],['Ans','fn','ANS'],['=','eq','=']
+];
+const INV = {'sin':['sin⁻¹','ASIN('],'cos':['cos⁻¹','ACOS('],'tan':['tan⁻¹','ATAN('],'ln':['eˣ','EXPF('],'log':['10ˣ','TEN(']};
+const g = box.querySelector('.g'), ex = box.querySelector('.ex'), rs = box.querySelector('.rs'), kr = box.querySelector('.kr');
+let toks = [], deg = true, inv = false, ans = 0, justEq = false;
+K.forEach(([label, cls, js]) => { const b = D.createElement('button'); b.className = cls; b.textContent = label;
+  b.dataset.l = label; b.dataset.j = js; g.appendChild(b); });
+function relabel(){ g.querySelectorAll('button').forEach(b => { const i = INV[b.dataset.l];
+  if (i) { b.textContent = inv ? i[0] : b.dataset.l; } }); }
+function fmt(v){ if (!isFinite(v)) return '오류';
+  if (Math.abs(v) >= 1e15 || (Math.abs(v) < 1e-6 && v !== 0)) return v.toExponential(8).replace(/\.?0+e/, 'e');
+  return Number(v.toPrecision(12)).toLocaleString('ko-KR', {maximumFractionDigits: 10}); }
+function korean(v){ const a = Math.abs(v); if (!isFinite(v) || a < 1e4) return '';
+  if (a >= 1e12) return '≈ ' + (v/1e12).toLocaleString('ko-KR',{maximumFractionDigits:2}) + '조';
+  if (a >= 1e8) return '≈ ' + (v/1e8).toLocaleString('ko-KR',{maximumFractionDigits:2}) + '억';
+  return '≈ ' + (v/1e4).toLocaleString('ko-KR',{maximumFractionDigits:2}) + '만'; }
+function fact(n){ if (n < 0 || n > 170 || Math.floor(n) !== n) return NaN; let r = 1; for (let i = 2; i <= n; i++) r *= i; return r; }
+function evaluate(){
+  let s = toks.map(t => t.j).join('');
+  const open = (s.match(/\(/g)||[]).length - (s.match(/\)/g)||[]).length; s += ')'.repeat(Math.max(0, open));
+  // 5! 처럼 뒤에 붙는 팩토리얼을 FACT(5)로 바꿔요
+  let k; while ((k = s.indexOf('!')) >= 0) { let i = k - 1;
+    if (s[i] === ')') { let dep = 0; for (; i >= 0; i--) { if (s[i] === ')') dep++; else if (s[i] === '(') { dep--; if (dep === 0) break; } }
+      while (i > 0 && /[A-Z]/.test(s[i-1])) i--; }
+    else { while (i > 0 && /[0-9.A-Z]/.test(s[i-1])) i--; }
+    if (i < 0 || k === 0) throw 0; s = s.slice(0, i) + 'FACT(' + s.slice(i, k) + ')' + s.slice(k + 1); }
+  s = s.replace(/([0-9.)]|PI|EE|ANS)(?=\(|[A-Z])/g, '$1*');
+  if (!/^[0-9+\-*/(). A-Z]*$/.test(s)) throw 0;
+  const r = deg ? Math.PI/180 : 1;
+  const f = new Function('SIN','COS','TAN','ASIN','ACOS','ATAN','LN','LOG','SQRT','FACT','EXPF','TEN','PI','EE','ANS','return (' + s + ');');
+  return f(x=>Math.sin(x*r),x=>Math.cos(x*r),x=>Math.tan(x*r),x=>Math.asin(x)/r,x=>Math.acos(x)/r,x=>Math.atan(x)/r,
+           Math.log,Math.log10,Math.sqrt,fact,Math.exp,x=>Math.pow(10,x),Math.PI,Math.E,ans);
+}
+function show(){ ex.textContent = toks.map(t => t.d).join('');
+  try { if (toks.length) { const v = evaluate(); if (typeof v === 'number' && !isNaN(v)) { rs.textContent = fmt(v); kr.textContent = korean(v); return; } } } catch(e) {}
+  if (!toks.length) { rs.textContent = '0'; kr.textContent = ''; } }
+g.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
+  let j = b.dataset.j, d = b.textContent;
+  if (inv && INV[b.dataset.l]) { j = INV[b.dataset.l][1]; }
+  if (j === 'AC') { toks = []; ex.textContent=''; rs.textContent='0'; kr.textContent=''; justEq=false; return; }
+  if (j === 'DEL') { toks.pop(); justEq=false; show(); return; }
+  if (j === '=') { try { const v = evaluate(); if (isNaN(v)) throw 0; ans = v; ex.textContent = toks.map(t=>t.d).join('') + ' ='; 
+      rs.textContent = fmt(v); kr.textContent = korean(v); toks = [{d: 'Ans', j: 'ANS'}]; justEq = true; }
+    catch(err) { rs.textContent = '식을 확인해 주세요'; kr.textContent=''; } return; }
+  if (justEq && /^[0-9.(]|^[A-Z]+\(|^PI$|^EE$/.test(j)) toks = [];
+  justEq = false;
+  if (j.endsWith('(') && j !== '(' && j !== '1/(') d = d.replace(/[⁻¹]/g, m => m) + '(';
+  if (j === '**2') d = '²'; if (j === '**') d = '^'; if (j === '/100') d = '%'; if (j === '*10**') d = '×10^'; if (j === '1/(') d = '1/(';
+  if (j === '!') d = '!';
+  toks.push({d, j}); show(); });
+box.querySelector('.top').addEventListener('click', e => { const m = e.target.dataset.m; if (!m) return;
+  if (m === 'close') { box.classList.remove('open'); return; }
+  if (m === 'inv') { inv = !inv; e.target.classList.toggle('on', inv); relabel(); return; }
+  deg = m === 'deg'; box.querySelector('[data-m=deg]').classList.toggle('on', deg); box.querySelector('[data-m=rad]').classList.toggle('on', !deg); show(); });
+fab.addEventListener('click', () => box.classList.toggle('open'));
+})();
+</script>
+"""
+with st.container(key="calcjs"):  # 보이지 않는 작은 틀에서 계산기를 화면에 붙여 넣어요
+    if hasattr(st, "iframe"):
+        st.iframe(CALC_JS, height=1)
+    else:
+        components.html(CALC_JS, height=0)
 
 if not picked:
     st.info("☝️ 위 검색창에 회사 이름이나 티커를 넣고 엔터를 눌러 주세요. (예: 엔비디아, 삼성전자, NVDA, 005930)")
@@ -1273,8 +1437,12 @@ for r in picked:
 if not companies:
     st.stop()
 
-SECTIONS = ["한눈에", "비율 비교", "추세", "분기", "현금흐름", "주가", "뉴스·공시"]
+SECTIONS = ["한눈에", "비율 비교", "추세", "분기", "현금흐름", "주가", "뉴스·공시", "회사·체크"]
+if st.session_state.get("section") not in SECTIONS:
+    st.session_state["section"] = SECTIONS[0]
 section = nav("메뉴", SECTIONS, "section")
+if st.query_params.get("s") != section:
+    st.query_params["s"] = section
 st.write("")
 
 
@@ -1300,6 +1468,8 @@ if section == "한눈에":
             + row_html(f"{m['basis']} 매출", money(m["rev"]), "ttm_rev")
             + row_html("매출 성장률 (1년 전보다)", pct(m["rev_growth"], True), "rev_growth", sign_cls(m["rev_growth"]))
             + row_html("영업이익률", pct(m["op_margin"]), "op_margin", sign_cls(m["op_margin"]))
+            + row_html("PER", m["pe"] if isinstance(m["pe"], str) else times(m["pe"]), "pe")
+            + row_html("ROE", pct(m["roe"]), "roe", sign_cls(m["roe"]))
             + row_html("잉여현금흐름", money(m["fcf"]), "fcf", sign_cls(m["fcf"]))
             + row_html("현금 + 투자자산", money(m["cash_inv"]), "cash_inv")
             + f"<div class='muted' style='margin-top:6px'>손익 {when}· 재무상태표 {bsd} 기준</div></div>")
@@ -1387,6 +1557,65 @@ if section == "한눈에":
                 "- **= 잉여현금흐름**: 다 쓰고 남은(또는 모자란) 현금이에요. 모자라면 은행에서 빌리거나, 가게 지분을 팔아서 채워요.")
 
 
+CHECK_LEVEL = {0: ("위험", "#e5484d"), 1: ("주의", "#f08c00"), 2: ("확인", "#3b82f6"), 3: ("강점", "#22a559"),
+               4: ("참고", "#8b919c"), 5: ("참고", "#8b919c")}
+CIRCLED = "①②③④⑤⑥⑦⑧⑨"
+
+
+def check_badge(i, pri):
+    col = CHECK_LEVEL[pri][1]
+    return (f"<span style='display:inline-block;min-width:1.25em;padding:0 4px;margin-right:4px;border-radius:99px;"
+            f"background:{col};color:#fff;font-size:.72rem;font-weight:700;text-align:center;line-height:1.5'>{i}</span>")
+
+
+def _url(u):
+    u = (u or "").strip()
+    if not u:
+        return ""
+    return u if u.startswith(("http://", "https://")) else "https://" + u
+
+
+def checkpoints(c, m):
+    """숫자를 보고 '이 회사는 이걸 중점으로 보세요'를 골라줘요. (정해진 규칙으로 고르는 참고용이에요)"""
+    out = []
+    add = lambda pri, title, why, where, keys=(): out.append((pri, title, why, where, tuple(keys)))  # noqa: E731
+    opm, fcf, rw, g = m.get("op_margin"), m.get("fcf"), m.get("runway"), m.get("rev_growth")
+    if isnum(opm) and opm < 0:
+        add(1, "적자가 줄어드는 속도", "아직 장사할수록 손해 보는 단계예요. 분기마다 영업손실이 줄어드는지가 제일 중요해요.", "분기", ["op_margin"])
+    if isnum(rw) and rw < 24:
+        add(0, "현금이 얼마나 버티는지", f"지금 속도면 현금이 약 {rw:,.0f}개월 버텨요. 곧 돈을 빌리거나 주식을 새로 찍을 수 있어요(주식 가치가 묽어져요).", "현금흐름", ["runway"])
+    if isnum(g) and g > 0.3:
+        add(2, "빠른 성장이 계속되는지", f"매출이 1년 새 {g * 100:,.0f}% 늘었어요. 다음 실적 발표에서도 성장 속도가 유지되는지 봐요.", "추세", ["rev_growth"])
+    if isnum(g) and g < 0:
+        add(1, "매출이 다시 늘어나는지", "1년 전보다 매출이 줄었어요. 일시적인지, 손님이 떠나는 중인지 뉴스와 같이 봐요.", "추세", ["rev_growth"])
+    pe = m.get("pe")
+    if isnum(pe) and pe > 40:
+        add(2, "높은 기대를 채우는지", f"PER {pe:,.0f}배로 기대가 큰 가격이에요. 실적이 기대에 못 미치면 주가가 크게 흔들릴 수 있어요.", "주가", ["pe"])
+    if isnum(m.get("ps")) and m["ps"] > 20:
+        add(2, "몸값에 비해 매출이 충분한지", f"PSR {m['ps']:,.0f}배로 매출에 비해 아주 비싼 편이에요. 매출이 빨리 따라와야 해요.", "비율 비교", ["ps"])
+    if isnum(m.get("debt_equity")) and m["debt_equity"] > 2:
+        add(1, "빚 부담", "가진 것보다 빚이 꽤 많아요. 이자보상배율(번 돈으로 이자를 낼 수 있는지)을 같이 봐요.", "비율 비교", ["debt_equity", "interest_cov"])
+    if m.get("equity_negative"):
+        add(0, "자본 마이너스", "빚이 재산보다 많아요. 아주 조심해서 봐야 하는 상태예요.", "비율 비교", ["debt_equity"])
+    if isnum(m.get("current_ratio")) and m["current_ratio"] < 1:
+        add(1, "1년 안에 갚을 돈", "1년 안에 갚을 빚이 1년 안에 현금이 될 재산보다 많아요.", "비율 비교", ["current_ratio"])
+    if isnum(m.get("sbc")) and isnum(m.get("rev")) and m["rev"] > 0 and m["sbc"] / m["rev"] > 0.15:
+        add(2, "주식으로 주는 월급", "직원 보상을 주식으로 많이 줘서 기존 주주 몫이 계속 줄어들 수 있어요.", "현금흐름")
+    if isnum(m.get("stock_in")) and isnum(m.get("rev")) and m["rev"] > 0 and m["stock_in"] > 0.2 * m["rev"]:
+        add(1, "새 주식 발행", "최근 1년 동안 주식을 많이 새로 팔아서 돈을 마련했어요. 내 주식 1주의 몫이 묽어져요.", "현금흐름")
+    if isnum(m.get("roe")) and m["roe"] > 0.15 and isnum(opm) and opm > 0:
+        add(3, "높은 ROE가 유지되는지", f"ROE {m['roe'] * 100:,.0f}%로 돈을 잘 굴리고 있어요. 이 수준이 계속되는지가 핵심이에요.", "비율 비교", ["roe"])
+    if isnum(m.get("pb")) and m["pb"] < 1:
+        add(2, "왜 싸게 거래되는지", "PBR이 1배보다 낮아 가진 재산보다 싸게 팔리고 있어요. 시장이 걱정하는 이유를 뉴스에서 찾아봐요.", "뉴스·공시", ["pb"])
+    if isnum(fcf) and fcf > 0 and isnum(opm) and opm > 0:
+        add(3, "번 현금을 어디에 쓰는지", "돈을 잘 벌고 현금도 남아요. 설비투자·배당·자사주 매입 등 남은 현금을 어떻게 쓰는지 봐요.", "현금흐름", ["fcf_margin"])
+    if c.get("market") == "KR":
+        add(4, "환율 영향", "수출이 많은 한국 회사는 원·달러 환율이 오르면(원화 약세) 이익이 늘어나는 경우가 많아요.", "뉴스·공시")
+    add(5, "정치·안전 뉴스", "규제, 관세, 소송 같은 사건은 숫자보다 먼저 주가를 흔들어요.", "뉴스·공시")
+    out.sort(key=lambda x: x[0])
+    return out[:5]
+
+
 # ─────────────────────────────────────────────
 # ② 비율 비교
 # ─────────────────────────────────────────────
@@ -1395,6 +1624,7 @@ ROWS = [
     ("수익성", "영업이익률", "op_margin", pct),
     ("수익성", "순이익률", "net_margin", pct),
     ("수익성", "FCF 마진", "fcf_margin", pct),
+    ("수익성", "ROE", "roe", pct),
     ("안정성", "유동비율", "current_ratio", times),
     ("안정성", "부채비율", "debt_equity", pct),
     ("안정성", "현금 ÷ 차입금", "cash_debt", lambda v: v if isinstance(v, str) else times(v)),
@@ -1402,8 +1632,9 @@ ROWS = [
     ("성장성", "매출 성장률 (1년)", "rev_growth", lambda v: pct(v, True)),
     ("성장성", "3년 연평균 성장률", "rev_cagr", lambda v: pct(v, True)),
     ("주가", "시가총액", "mktcap", money),
-    ("주가", "P/S", "ps", times),
-    ("주가", "P/B", "pb", times),
+    ("주가", "PER", "pe", lambda v: v if isinstance(v, str) else times(v)),
+    ("주가", "PBR", "pb", times),
+    ("주가", "PSR", "ps", times),
     ("생존력", "현금 버틸 기간", "runway", runway_text),
 ]
 
@@ -1411,6 +1642,14 @@ if section == "비율 비교":
     st.markdown("### 비율 비교표")
     st.markdown("<div class='muted'>항목 이름을 누르면 바로 아래에 설명이 펼쳐져요. '—'는 데이터가 없거나 계산할 수 없는 경우예요.</div>",
                 unsafe_allow_html=True)
+    chk = [checkpoints(c, m) for c, m in zip(companies, mets)]
+    marks = []  # 회사별 {항목: [(순서, 단계, 제목)]}
+    for lst in chk:
+        mk = defaultdict(list)
+        for i, (pri, title, _, _, keys) in enumerate(lst, 1):
+            for k in keys:
+                mk[k].append((i, pri, title))
+        marks.append(mk)
     head = "<tr><th>항목</th>" + "".join(f"<th>{dot(c)}{html.escape(c['ticker'])}</th>" for c in companies) + "</tr>"
     body, cur = "", None
     for group, name, key, fmt in ROWS:
@@ -1418,17 +1657,54 @@ if section == "비율 비교":
             body += f"<tr class='grp'><td colspan='{len(companies) + 1}'>{group}</td></tr>"
             cur = group
         cells = ""
-        for m in mets:
+        for ci, m in enumerate(mets):
             v = m.get(key)
             txt = "자본 마이너스" if key == "debt_equity" and m.get("equity_negative") else fmt(v)
-            cls = sign_cls(v) if key in ("op_margin", "net_margin", "fcf_margin", "rev_growth", "rev_cagr") else ""
-            cells += f"<td class='v {cls}'>{html.escape(txt)}</td>"
+            cls = sign_cls(v) if key in ("op_margin", "net_margin", "fcf_margin", "rev_growth", "rev_cagr", "roe") else ""
+            mk = marks[ci].get(key)
+            if mk:
+                pri = min(x[1] for x in mk)
+                col = CHECK_LEVEL[pri][1]
+                badges = "".join(check_badge(i, p) for i, p, _ in mk)
+                tip = html.escape(" / ".join(f"{i}. {t}" for i, _, t in mk))
+                cells += (f"<td class='v {cls}' title='{tip}' style='box-shadow:inset 3px 0 0 {col};background:{col}1f'>"
+                          f"{badges}{html.escape(txt)}</td>")
+            else:
+                cells += f"<td class='v {cls}'>{html.escape(txt)}</td>"
         body += (f"<tr><td><details><summary><span class='lbl'>{html.escape(name)}</span></summary>"
                  f"{explain_html(key)}</details></td>{cells}</tr>")
     st.markdown(f"<table class='rt'>{head}{body}</table>", unsafe_allow_html=True)
     pr = " · ".join(f"{c['ticker']} {price_fmt(m['price']) if isnum(m['price']) else '주가 없음'}"
                     for c, m in zip(companies, mets))
     st.caption(f"계산에 쓴 주가: {pr}. 주가가 없으면 맨 위 ⚙️ 설정에서 직접 입력할 수 있어요.")
+
+    # 중점 체크 순서대로 보기
+    st.markdown("#### 🎯 중점 체크, 순서대로 보기")
+    st.markdown("<div class='muted'>'회사·체크'에서 고른 중점 항목이에요. 위 표에서 같은 번호 칸을 차례로 보면 돼요. "
+                "색깔: <b style='color:#e5484d'>빨강 위험</b> · <b style='color:#f08c00'>주황 주의</b> · "
+                "<b style='color:#3b82f6'>파랑 확인</b> · <b style='color:#22a559'>초록 강점</b> · <b style='color:#8b919c'>회색 참고</b></div>",
+                unsafe_allow_html=True)
+    cols = st.columns(len(companies))
+    for col, c, lst in zip(cols, companies, chk):
+        h = f"<div class='card'><div class='tk'>{dot(c)}{html.escape(c['ticker'])}</div><div style='margin-top:6px'>"
+        for i, (pri, title, why, where, keys) in enumerate(lst, 1):
+            names = [n for _, n, k, _ in ROWS if k in keys]
+            loc = f"표의 '{' · '.join(names)}' 칸" if names else f"표에는 없어요 → '{where}' 메뉴"
+            h += (f"<details><summary><span class='lbl' style='opacity:1'>{check_badge(i, pri)}{html.escape(title)}</span>"
+                  f"<span class='val' style='font-size:.72rem;font-weight:600;color:{CHECK_LEVEL[pri][1]}'>{CHECK_LEVEL[pri][0]}</span></summary>"
+                  f"<div class='exp'>{html.escape(why)}<br>👀 <b>어디를 보나</b> {html.escape(loc)}</div></details>")
+        col.markdown(h + "</div></div>", unsafe_allow_html=True)
+
+    with st.expander("📎 별첨: 순서는 이렇게 정했어요"):
+        st.markdown(
+            "회사 숫자를 정해진 규칙에 넣어 보고, 해당되는 점을 **급한 것부터** 최대 5개까지 골랐어요.\n\n"
+            "1. **🔴 위험 (가장 먼저)**: 회사가 버티는 것 자체가 걱정되는 경우예요. 현금이 2년 안에 바닥날 속도이거나, 빚이 재산보다 많아요(자본 마이너스).\n"
+            "2. **🟠 주의**: 지금 당장 문제는 아니지만 나빠지면 위험해지는 경우예요. 적자, 매출 감소, 빚 부담(부채비율 200% 넘음), 유동비율 1배 미만, 새 주식을 많이 발행한 경우예요.\n"
+            "3. **🔵 확인**: 기대가 크거나 특이한 점이라 확인이 필요한 경우예요. 매출 30% 넘게 성장, PER 40배 넘음, PSR 20배 넘음, PBR 1배 미만, 주식 보상이 매출의 15% 넘음.\n"
+            "4. **🟢 강점**: 잘하고 있는 점이 계속되는지 보는 경우예요. ROE 15% 넘음, 이익과 남는 현금이 모두 플러스.\n"
+            "5. **⚪ 참고**: 모든 회사에 공통으로 보면 좋은 점이에요. 한국 회사는 환율 영향, 그리고 정치·안전 뉴스를 봐요.\n\n"
+            "같은 단계 안에서는 위에 적은 순서대로 놓았어요. 이건 숫자로만 고른 **공부용 참고**이고, 투자 추천이 아니에요. "
+            "같은 업종 회사끼리 비교할 때 더 정확해요.")
 
 
 # ─────────────────────────────────────────────
@@ -1695,6 +1971,72 @@ if section == "뉴스·공시":
                         f"<div class='muted'>{r.filingDate} · {html.escape(r.form)}"
                         + (f" · {html.escape(items)}" if items else "") + "</div></div>")
             st.markdown(out, unsafe_allow_html=True)
+
+# ─────────────────────────────────────────────
+# ⑧ 회사 정보 · 무엇을 중점으로 볼까
+# ─────────────────────────────────────────────
+if section == "회사·체크":
+    st.markdown("### 🏢 회사 정보")
+    st.markdown("<div class='muted'>회사 공식 홈페이지와 자료를 볼 수 있는 곳이에요. 누르면 새 창(인터넷 앱)에서 열려요.</div>",
+                unsafe_allow_html=True)
+    cols = st.columns(len(companies))
+    for col, c in zip(cols, companies):
+        kr = c.get("market") == "KR"
+        try:
+            info = company_info_kr(c["corp_code"]) if kr else company_info_us(c["cik"])
+        except Exception:
+            info = {}
+        nm = c["ticker"] if kr else c["name"]
+        links = []
+        web = _url(info.get("website"))
+        if web:
+            links.append(("🌐 공식 홈페이지", web))
+        else:
+            links.append(("🌐 공식 홈페이지 찾기", "https://www.google.com/search?q=" + urllib.parse.quote(f"{nm} 공식 홈페이지" if kr else f"{nm} official website")))
+        ir = _url(info.get("ir"))
+        if ir:
+            links.append(("📑 투자자(IR) 페이지", ir))
+        else:
+            links.append(("📑 투자자(IR) 페이지 찾기", "https://www.google.com/search?q=" + urllib.parse.quote(f"{nm} IR 투자정보" if kr else f"{nm} investor relations")))
+        if kr:
+            links.append(("📈 네이버 증권", f"https://finance.naver.com/item/main.naver?code={c['code']}"))
+            links.append(("📂 DART 회사 공시", f"https://dart.fss.or.kr/dsab007/main.do?autoSearch=Y&textCrpNm={urllib.parse.quote(str(c['ticker']))}"))
+        else:
+            links.append(("📈 Yahoo 파이낸스", f"https://finance.yahoo.com/quote/{c['ticker']}"))
+            links.append(("📂 SEC 공시 모음", f"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={c['cik']}"))
+        facts = []
+        if info.get("industry"):
+            facts.append(("업종", info["industry"]))
+        if info.get("place"):
+            facts.append(("본사", info["place"]))
+        if info.get("ceo"):
+            facts.append(("대표", info["ceo"]))
+        if info.get("fy_end"):
+            fe = str(info["fy_end"])
+            facts.append(("회계연도 끝", f"{int(fe[:2])}월" if len(fe) >= 2 and fe[:2].isdigit() else fe))
+        with col:
+            h = (f"<div class='card'><div class='tk'>{dot(c)}{html.escape(c['ticker'])}</div>"
+                 f"<div class='nm'>{html.escape(c['name'])}</div>")
+            for k, v in facts:
+                h += f"<div class='muted' style='padding:2px 0'>{html.escape(k)} · {html.escape(str(v))}</div>"
+            h += "<div style='margin-top:8px'>"
+            for t, u in links:
+                h += f"<div class='news' style='padding:7px 0'><a href='{html.escape(u)}' target='_blank'>{html.escape(t)}</a></div>"
+            h += "</div></div>"
+            st.markdown(h, unsafe_allow_html=True)
+
+    st.markdown("### 🎯 무엇을 중점으로 볼까?")
+    st.markdown("<div class='muted'>이 회사 숫자를 보고 특히 눈여겨볼 점을 골랐어요. 정해진 규칙으로 고른 참고용이고, 투자 추천은 아니에요.</div>",
+                unsafe_allow_html=True)
+    cols = st.columns(len(companies))
+    for col, c, m in zip(cols, companies, mets):
+        h = f"<div class='card'><div class='tk'>{dot(c)}{html.escape(c['ticker'])}</div><div style='margin-top:6px'>"
+        for i, (pri, title, why, where, _k) in enumerate(checkpoints(c, m), 1):
+            h += (f"<details><summary><span class='lbl' style='opacity:1;font-weight:600'>{check_badge(i, pri)}{html.escape(title)}</span>"
+                  f"<span class='val' style='font-size:.75rem;font-weight:500;opacity:.6'>👉 {html.escape(where)}</span></summary>"
+                  f"<div class='exp'>{html.escape(why)}<br>👀 <b>어디서 보나</b> 위 메뉴의 '{html.escape(where)}'</div></details>")
+        h += "</div></div>"
+        col.markdown(h, unsafe_allow_html=True)
 
 st.markdown("<div class='muted' style='margin-top:2rem'>⚠️ 공부용 프로그램이에요. 투자 결정은 본인 판단으로 해 주세요. "
             "SEC·DART 자료를 자동으로 읽기 때문에 일부 숫자가 비거나 조금 다를 수 있어요. "
