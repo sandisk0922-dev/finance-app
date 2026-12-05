@@ -167,6 +167,9 @@ TERMS = {
     "quarter": ("분기", "1년을 3개월씩 4번으로 나눈 기간이에요.",
                 "떡볶이 가게 성적표를 1년에 한 번이 아니라 3개월마다 받는 거예요.",
                 "분기별로 보면 최근 흐름이 좋아지는지 나빠지는지 빨리 알 수 있어요."),
+    "beta": ("베타(β)", "시장 전체(미국 S&P500, 한국 코스피200)가 1% 오르내릴 때 이 회사 주가가 평균 몇 % 오르내렸는지예요. 최근 2년 동안 주 단위로 계산해요.",
+             "동네 전체 손님이 10% 줄 때 우리 떡볶이 가게 손님이 15% 줄면 베타 1.5, 5%만 줄면 베타 0.5예요. 베타가 크면 좋을 때 더 좋고 나쁠 때 더 나빠요.",
+             "1보다 크면 시장보다 더 출렁이고, 1보다 작으면 덜 출렁여요. 과거 기록이라 앞으로도 똑같다는 보장은 없어요."),
     "ttm": ("최근 12개월(TTM)", "분기마다 '바로 전 4개 분기'를 더해서 1년치를 다시 계산한 값이에요.",
             "매달 '지난 1년 동안 판 떡볶이'를 새로 세어 보는 거예요. 계절 영향 없이 흐름이 잘 보여요.",
             "선이 오른쪽 위로 올라가면 1년 규모가 계속 커지고 있다는 뜻이에요."),
@@ -563,8 +566,10 @@ def kr_table():
     if TEST_DIR:
         p = _test_file("kr_corps.json")
         return pd.DataFrame(json.load(open(p, encoding="utf-8")) if p else [], columns=["corp_code", "name", "code"])
-    r = requests.get("https://opendart.fss.or.kr/api/corpCode.xml", params={"crtfc_key": dart_key()}, timeout=60)
+    r = requests.get("https://opendart.fss.or.kr/api/corpCode.xml", params={"crtfc_key": dart_key()}, timeout=(8, 25))
     r.raise_for_status()
+    if not r.content.startswith(b"PK"):  # 압축파일이 아니면 DART가 보낸 오류 메시지예요 (키 문제 등)
+        raise RuntimeError("DART 응답 오류: " + r.text[:120])
     z = zipfile.ZipFile(io.BytesIO(r.content))
     root = ET.fromstring(z.read(z.namelist()[0]))
     rows = []
@@ -1104,6 +1109,199 @@ def nav(label, options, key):
 
 
 # ─────────────────────────────────────────────
+# 비슷한 회사 찾기 (같은 사업 + 베타로 하나는 덜 출렁이는 곳, 하나는 더 출렁이는 곳)
+# ─────────────────────────────────────────────
+# 자주 찾는 업종은 직접 묶어 뒀어요. (미국: 티커, 한국: 종목코드 6자리)
+PEER_GROUPS = {
+    "반도체": ["NVDA", "AMD", "INTC", "AVGO", "QCOM", "MU", "TXN", "ADI", "MRVL", "ARM", "NXPI", "ON"],
+    "반도체 장비": ["AMAT", "LRCX", "KLAC", "ASML", "TER", "ENTG"],
+    "소프트웨어": ["MSFT", "ORCL", "ADBE", "CRM", "NOW", "INTU", "PLTR", "SNOW", "WDAY"],
+    "인터넷 광고·SNS": ["GOOGL", "META", "PINS", "SNAP", "RDDT", "TTD"],
+    "온라인 쇼핑": ["AMZN", "SHOP", "EBAY", "ETSY", "MELI", "PDD", "BABA", "CPNG"],
+    "전기차·자동차": ["TSLA", "GM", "F", "RIVN", "LCID", "TM", "STLA"],
+    "AI 데이터센터·클라우드": ["CRWV", "NBIS", "IREN", "APLD", "CIFR", "WULF"],
+    "양자컴퓨터": ["IONQ", "RGTI", "QBTS", "QUBT", "ARQQ"],
+    "바이오": ["AMGN", "VRTX", "MRNA", "GILD", "REGN", "BIIB", "BNTX", "ALNY"],
+    "제약": ["LLY", "JNJ", "PFE", "MRK", "ABBV", "BMY", "NVO", "AZN"],
+    "헬스케어 보험": ["UNH", "ELV", "CI", "HUM", "CVS", "CNC"],
+    "미국 은행": ["JPM", "BAC", "WFC", "C", "GS", "MS", "USB"],
+    "카드·결제": ["V", "MA", "PYPL", "AXP", "COF", "FI"],
+    "대형 마트·유통": ["WMT", "COST", "TGT", "HD", "LOW", "KR", "DG"],
+    "석유·가스": ["XOM", "CVX", "COP", "OXY", "SLB", "EOG"],
+    "영상·음악 스트리밍": ["NFLX", "DIS", "WBD", "ROKU", "SPOT"],
+    "사이버보안": ["CRWD", "PANW", "FTNT", "ZS", "NET", "OKTA", "S"],
+    "항공우주·방산": ["LMT", "RTX", "NOC", "GD", "BA", "LHX"],
+    "우주": ["RKLB", "ASTS", "LUNR", "PL", "RDW"],
+    "원전·전력": ["CEG", "VST", "OKLO", "SMR", "NEE", "GEV", "TLN"],
+    "음료·과자": ["KO", "PEP", "MDLZ", "KHC", "HSY", "MNST"],
+    "외식": ["MCD", "SBUX", "CMG", "YUM", "DPZ", "QSR"],
+    "통신": ["T", "VZ", "TMUS"],
+    "한국 반도체": ["005930", "000660", "042700", "058470", "403870", "240810", "039030", "000990"],
+    "한국 2차전지": ["373220", "006400", "096770", "247540", "086520", "003670", "066970"],
+    "한국 자동차": ["005380", "000270", "012330", "204320", "011210"],
+    "한국 인터넷": ["035420", "035720", "323410", "377300"],
+    "한국 게임": ["259960", "036570", "251270", "263750", "293490"],
+    "한국 바이오·제약": ["207940", "068270", "196170", "000100", "128940", "326030", "302440"],
+    "한국 금융지주": ["105560", "055550", "086790", "316140", "138040", "024110"],
+    "한국 증권": ["006800", "005940", "016360", "039490", "071050"],
+    "한국 조선": ["009540", "329180", "010140", "042660", "010620"],
+    "한국 방산·항공": ["012450", "079550", "064350", "047810"],
+    "한국 전력·원전": ["034020", "267260", "298040", "010120", "052690", "015760"],
+    "한국 화학": ["051910", "011170", "009830", "011780"],
+    "한국 철강": ["005490", "004020", "460860"],
+    "한국 통신": ["017670", "030200", "032640"],
+    "한국 엔터": ["352820", "041510", "035900", "122870"],
+    "한국 화장품": ["090430", "051900", "192820", "161890", "278470"],
+    "한국 식품": ["097950", "271560", "004370", "003230", "280360"],
+    "한국 전자부품·가전": ["066570", "009150", "011070", "034220"],
+    "한국 유통": ["139480", "023530", "069960", "282330", "007070"],
+    "한국 항공": ["003490", "272450", "089590"],
+}
+PEER_MAX = 10  # 베타를 계산할 후보 수 (많을수록 느려져요)
+
+
+def _yahoo_recs(sym):
+    """Yahoo가 '이 종목 본 사람이 같이 본 종목'으로 추천하는 목록"""
+    if TEST_DIR:
+        return []
+    try:
+        r = requests.get(f"https://query2.finance.yahoo.com/v6/finance/recommendationsbysymbol/{sym}",
+                         headers=WEB_HEADERS, timeout=10)
+        if r.status_code != 200:
+            return []
+        res = (r.json().get("finance") or {}).get("result") or [{}]
+        return [x["symbol"] for x in res[0].get("recommendedSymbols") or [] if x.get("symbol")]
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=60 * 60 * 24 * 7, show_spinner=False)
+def sec_sic(cik):
+    sub = get_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json") or {}
+    return str(sub.get("sic") or ""), sub.get("sicDescription") or ""
+
+
+@st.cache_data(ttl=60 * 60 * 24 * 7, show_spinner=False)
+def sec_sic_ciks(sic):
+    """SEC에서 같은 업종 번호(SIC)를 가진 회사들의 번호(CIK)"""
+    if TEST_DIR or not sic:
+        return []
+    out = []
+    for start in range(0, 400, 100):
+        try:
+            r = requests.get("https://www.sec.gov/cgi-bin/browse-edgar", headers=SEC_HEADERS, timeout=20,
+                             params={"action": "getcompany", "SIC": sic, "type": "10-K", "owner": "include",
+                                     "count": 100, "start": start})
+        except requests.RequestException:
+            break
+        if r.status_code != 200:
+            break
+        got = [int(x) for x in re.findall(r"CIK=(\d{10})", r.text)]
+        new = [x for x in dict.fromkeys(got) if x not in out]
+        if not new:
+            break
+        out += new
+    return out
+
+
+def peer_candidates(row):
+    """같은 사업을 하는 회사 후보: ① 직접 묶어 둔 업종 → ② Yahoo 추천 → ③ (미국) SEC 같은 업종 번호"""
+    kr = row["market"] == "KR"
+    me = str(row["code"] if kr else row["ticker"])
+    cands, why = [], ""
+    for g, members in PEER_GROUPS.items():
+        if me in members:
+            cands += [m for m in members if m != me]
+            why = why or g
+    ysym = f"{me}.KS" if kr else me.replace(".", "-")
+    for s in _yahoo_recs(ysym):
+        if kr and re.fullmatch(r"\d{6}\.K[SQ]", s):
+            cands.append(s[:6])
+        elif not kr and "." not in s and "^" not in s and "=" not in s:
+            cands.append(s)
+    if not kr and len(dict.fromkeys(cands)) < 4:
+        try:
+            sic, desc = sec_sic(int(row["cik"]))
+            ciks = set(sec_sic_ciks(sic))
+            if ciks:
+                pool = tickers[tickers["cik"].isin(ciks)]
+                # SEC 목록은 큰 회사 순서라서, 내 회사와 순위가 가까운 회사 = 덩치가 비슷한 회사
+                my_rank = tickers.index[tickers["ticker"] == me]
+                my_rank = int(my_rank[0]) if len(my_rank) else 0
+                pool = pool.assign(_d=(pool.index - my_rank).map(abs)).sort_values("_d")
+                cands += [t for t in pool["ticker"] if t != me]
+                why = why or (f"SEC 업종: {desc}" if desc else "SEC 같은 업종")
+        except Exception:
+            pass
+    why = why or "Yahoo 추천(비슷한 종목)"
+    out = [c for c in dict.fromkeys(cands) if c != me]
+    if kr:
+        return out[:PEER_MAX], why
+    known = set(tickers["ticker"])
+    return [c for c in out if c in known][:PEER_MAX], why
+
+
+def weekly_returns(s, years=2):
+    s = s[s.index >= s.index.max() - pd.Timedelta(days=365 * years)]
+    return s.resample("W-FRI").last().pct_change().dropna()
+
+
+def beta_of(stock, market):
+    """베타 = 시장이 1% 움직일 때 이 회사 주가가 평균 몇 % 움직였나 (최근 2년, 주 단위)"""
+    a, b = weekly_returns(stock), weekly_returns(market)
+    j = pd.concat([a, b], axis=1, join="inner").dropna()
+    if len(j) < 40 or j.iloc[:, 1].var() == 0:
+        return None
+    return float(j.iloc[:, 0].cov(j.iloc[:, 1]) / j.iloc[:, 1].var())
+
+
+@st.cache_data(ttl=60 * 60 * 6, show_spinner=False)
+def market_prices(kr):
+    """시장 전체를 대신하는 가격: 미국 SPY(S&P500 ETF), 한국 KODEX 200(069500)"""
+    return price_history_kr("069500")[0] if kr else price_history("SPY")[0]
+
+
+def _peer_name(sym, kr):
+    if kr:
+        row, _ = find_kr(sym)
+        return (str(row["name"]) if row is not None else sym), sym
+    hit = tickers[tickers["ticker"] == sym]
+    return (str(hit.iloc[0]["name"]) if len(hit) else sym), sym
+
+
+@st.cache_data(ttl=60 * 60 * 6, show_spinner=False)
+def find_peers(market, me, cik):
+    """결과: (내 베타, 업종 설명, [(코드, 베타)...], 시장 이름). 회사 이름은 화면에서 붙여요."""
+    kr = market == "KR"
+    row = {"market": market, "code": me, "ticker": me, "cik": cik}
+    mkt = market_prices(kr)
+    my_hist = (price_history_kr if kr else price_history)(me)[0]
+    my_beta = beta_of(my_hist, mkt)
+    cands, why = peer_candidates(row)
+    rows = []
+    for sym in cands:
+        try:
+            h = (price_history_kr if kr else price_history)(sym)[0]
+        except Exception:
+            continue
+        b = beta_of(h, mkt)
+        if b is not None:
+            rows.append((sym, b))
+    return my_beta, why, rows, ("KODEX 200(코스피200)" if kr else "S&P500(SPY)")
+
+
+def pick_low_high(my_beta, rows):
+    """내 베타보다 바로 아래 하나, 바로 위 하나. 한쪽이 없으면 None"""
+    lows = sorted([r for r in rows if r[1] < my_beta], key=lambda r: my_beta - r[1])
+    highs = sorted([r for r in rows if r[1] >= my_beta], key=lambda r: r[1] - my_beta)
+    return (lows[0] if lows else None), (highs[0] if highs else None)
+
+
+def _compare_with(words):
+    st.session_state["tick_in"] = ", ".join(words)
+
+
+# ─────────────────────────────────────────────
 # 화면: 회사 고르기
 # ─────────────────────────────────────────────
 st.markdown("# 📊 Company Finance comparing")
@@ -1146,6 +1344,34 @@ KO_NAMES = {
     "블록": "XYZ", "스퀘어": "XYZ", "쇼피파이": "SHOP", "몽고디비": "MDB", "클라우드플레어": "NET", "지스케일러": "ZS",
     "옥타": "OKTA", "트윌리오": "TWLO", "엔페이즈": "ENPH", "퍼스트솔라": "FSLR", "아이렌": "IREN", "갤럭시디지털": "GLXY",
     "비트마인": "BMNR", "써클": "CRCL", "엑손모빌": "XOM", "존슨앤드존슨": "JNJ", "피앤지": "PG", "코카": "KO",
+    # 바이오·헬스케어
+    "암젠": "AMGN", "앰젠": "AMGN", "길리어드": "GILD", "길리어드사이언스": "GILD", "리제네론": "REGN", "바이오젠": "BIIB",
+    "버텍스파마": "VRTX", "버텍스파마슈티컬스": "VRTX", "다나허": "DHR", "써모피셔": "TMO", "애보트": "ABT", "애벗": "ABT",
+    "메드트로닉": "MDT", "스트라이커": "SYK", "일루미나": "ILMN", "노보노디스크": "NVO", "브리스톨마이어스": "BMY",
+    "브리스톨마이어스스퀴브": "BMY", "비엠에스": "BMY", "씨브이에스": "CVS", "시그나": "CI", "휴마나": "HUM", "엘레반스": "ELV",
+    "힘스앤허스": "HIMS", "힘스": "HIMS", "바이오엔텍": "BNTX", "노바백스": "NVAX", "리커전": "RXRX", "크리스퍼": "CRSP",
+    "인사이트": "INCY", "앨나일람": "ALNY", "에드워즈": "EW", "덱스콤": "DXCM", "보스턴사이언티픽": "BSX", "조에티스": "ZTS",
+    "맥케슨": "MCK", "센틴": "CNC", "아이큐비아": "IQV", "인슐렛": "PODD", "레스메드": "RMD", "아이덱스": "IDXX",
+    # 반도체·기술
+    "티에스엠씨": "TSM", "TSMC": "TSM", "대만반도체": "TSM", "소니": "SONY", "씨게이트": "STX", "웨스턴디지털": "WDC",
+    "샌디스크": "SNDK", "시놉시스": "SNPS", "케이던스": "CDNS", "아날로그디바이스": "ADI", "온세미": "ON", "엔엑스피": "NXPI",
+    "마이크로칩": "MCHP", "글로벌파운드리스": "GFS", "코히런트": "COHR", "루멘텀": "LITE", "크레도": "CRDO",
+    "아스테라랩스": "ALAB", "셀레스티카": "CLS", "네비우스": "NBIS", "테라다인": "TER", "오토데스크": "ADSK",
+    "아틀라시안": "TEAM", "허브스팟": "HUBS", "일렉트로닉아츠": "EA", "테이크투": "TTWO", "로쿠": "ROKU", "에이치피": "HPQ",
+    "휴렛팩커드": "HPQ", "휴렛팩커드엔터프라이즈": "HPE", "넷앱": "NTAP", "퓨어스토리지": "PSTG", "시에나": "CIEN",
+    "노키아": "NOK", "에릭슨": "ERIC", "스포티파이": "SPOT", "메르카도리브레": "MELI", "바이두": "BIDU", "징동": "JD",
+    "핀둬둬": "PDD", "테무": "PDD", "니오": "NIO", "샤오펑": "XPEV", "리오토": "LI", "퀀텀스케이프": "QS",
+    "플러그파워": "PLUG", "블룸에너지": "BE", "선런": "RUN", "아이온큐": "IONQ",
+    # 소비·산업·금융·에너지
+    "부킹홀딩스": "BKNG", "익스피디아": "EXPE", "메리어트": "MAR", "힐튼": "HLT", "로우스": "LOW", "티제이맥스": "TJX",
+    "필립모리스": "PM", "알트리아": "MO", "몬델리즈": "MDLZ", "허쉬": "HSY", "크래프트하인즈": "KHC", "제너럴밀스": "GIS",
+    "콜게이트": "CL", "킴벌리클라크": "KMB", "에스티로더": "EL", "유나이티드항공": "UAL", "델타항공": "DAL",
+    "아메리칸항공": "AAL", "사우스웨스트": "LUV", "카니발": "CCL", "노스롭그루먼": "NOC", "레이시온": "RTX", "알티엑스": "RTX",
+    "제너럴다이내믹스": "GD", "허니웰": "HON", "디어": "DE", "존디어": "DE", "유니언퍼시픽": "UNP", "웨이스트매니지먼트": "WM",
+    "시티그룹": "C", "씨티": "C", "찰스슈왑": "SCHW", "블랙스톤": "BX", "케이케이알": "KKR", "프로그레시브": "PGR", "처브": "CB",
+    "에이아이지": "AIG", "메트라이프": "MET", "아메리칸타워": "AMT", "프롤로지스": "PLD", "리얼티인컴": "O", "에퀴닉스": "EQIX",
+    "디지털리얼티": "DLR", "코노코필립스": "COP", "옥시덴탈": "OXY", "슐럼버거": "SLB", "뉴몬트": "NEM", "프리포트": "FCX",
+    "린데": "LIN", "셔윈윌리엄스": "SHW", "다우": "DOW", "듀폰": "DD", "도요타": "TM", "토요타": "TM", "혼다": "HMC",
 }
 
 
@@ -1157,9 +1383,14 @@ def find_kr(w):
     """국내 상장사 찾기: 종목코드 6자리 또는 한글 회사 이름"""
     if not (dart_key() or TEST_DIR):
         return None, []
+    fail = st.session_state.get("_kr_fail")
+    if fail and time.time() - fail[0] < 600:  # 10분 안에 실패했으면 다시 기다리지 않아요
+        return None, []
     try:
-        kr = kr_table()
-    except Exception:
+        with st.spinner("한국 회사 목록을 받는 중이에요... (처음 한 번만, 최대 30초)"):
+            kr = kr_table()
+    except Exception as e:
+        st.session_state["_kr_fail"] = (time.time(), str(e)[:150])
         return None, []
     if not len(kr):
         return None, []
@@ -1196,9 +1427,8 @@ def find_company(word):
         row, others = find_kr(w)  # 그다음 한국 회사
         if row is not None:
             return dict(row, market="KR"), others
-        key = w.replace(" ", "")
-        cands = [k for k in KO_NAMES if k == key] or [k for k in KO_NAMES if k.startswith(key)] \
-            or [k for k in KO_NAMES if key in k]
+        cands = [k for k in KO_NAMES if k.startswith(key)] or [k for k in KO_NAMES if key in k] \
+            or ([k for k in KO_NAMES if k in key] if len(key) >= 3 else [])
         for k in cands:
             hit = tickers[tickers["ticker"] == KO_NAMES[k]]
             if len(hit):
@@ -1251,6 +1481,10 @@ for word in [w for w in q_raw.replace("，", ",").split(",") if w.strip()][:3]:
             elif row["ticker"] != word.strip().upper():
                 notes.append(f"'{word.strip()}' → **{row['ticker']}** ({row['name']})로 찾았어요."
                              + (f" 다른 회사라면 티커로 넣어 주세요: {', '.join(others)}" if others else ""))
+if st.session_state.get("_kr_fail") and any(has_hangul(w) or re.fullmatch(r"\s*\d{6}\s*", w)
+                                            for w in q_raw.split(",") if w.strip()):
+    notes.append("⚠️ 지금 한국 회사 목록(DART)을 받아오지 못해서 한국 회사는 찾을 수 없어요. 미국 회사는 영어 티커(예: AMGN)로 넣으면 바로 찾아요. "
+                 f"10분 뒤 다시 시도해요. (이유: {st.session_state['_kr_fail'][1]})")
 for n in notes:
     st.caption(n)
 
@@ -1436,6 +1670,45 @@ for r in picked:
 
 if not companies:
     st.stop()
+
+# ─────────────────────────────────────────────
+# 🔍 비슷한 회사 2곳 (회사를 하나만 검색했을 때)
+# ─────────────────────────────────────────────
+if len(picked) == 1 and len(companies) == 1:
+    me_row = picked[0]
+    me_kr = me_row["market"] == "KR"
+    me_sym = str(me_row["code"] if me_kr else me_row["ticker"])
+    with st.expander("🔍 같은 사업을 하는 회사 2곳 보기 (베타 기준: 덜 출렁이는 곳 · 더 출렁이는 곳)"):
+        st.markdown(explain_html("beta"), unsafe_allow_html=True)
+        if st.button("찾아보기", key="peer_go") or st.session_state.get("peer_done") == me_sym:
+            st.session_state["peer_done"] = me_sym
+            err = None
+            try:
+                with st.spinner("같은 업종 회사들의 2년 치 주가로 베타를 계산하는 중이에요... (처음엔 20~40초)"):
+                    my_b, why, prow, mname = find_peers(me_row["market"], me_sym, int(me_row.get("cik") or 0))
+            except Exception as e:
+                my_b, why, prow, mname, err = None, "", [], "", e
+                st.warning(f"주가를 받아오지 못해서 베타를 계산하지 못했어요. 잠시 뒤 다시 눌러 주세요. ({str(e)[:80]})")
+            if my_b is not None:
+                lo, hi = pick_low_high(my_b, prow)
+                me_name = me_row["name"] if me_kr else me_row["ticker"]
+                st.caption(f"찾은 곳: {why} · 비교 기준: {mname} · 후보 {len(prow)}곳 중에서 골랐어요.")
+                cols = st.columns(3)
+                cards = [("🟢 덜 출렁이는 곳", lo), ("📍 내가 검색한 회사", (me_sym, my_b)), ("🔴 더 출렁이는 곳", hi)]
+                for col, (title, r) in zip(cols, cards):
+                    if r is None:
+                        col.markdown(f"**{title}**\n\n후보 중에 없어요.")
+                        continue
+                    nm, code = _peer_name(r[0], me_kr)
+                    show = nm if me_kr else f"{code} · {nm}"
+                    col.markdown(f"**{title}**\n\n{show}\n\n베타 **{r[1]:.2f}**")
+                words = [me_sym] + [r[0] for r in (lo, hi) if r is not None]
+                if len(words) > 1:
+                    st.button("이 회사들과 나란히 비교하기", key="peer_cmp", on_click=_compare_with, args=(words,))
+                if not prow:
+                    st.info("같은 사업을 하는 회사를 찾지 못했어요. 비교하고 싶은 회사를 검색창에 쉼표로 직접 넣어 주세요.")
+            elif err is None:
+                st.info("이 회사는 주가 기록이 2년이 안 돼서 베타를 계산할 수 없어요.")
 
 SECTIONS = ["한눈에", "비율 비교", "추세", "분기", "현금흐름", "주가", "뉴스·공시", "회사·체크"]
 if st.session_state.get("section") not in SECTIONS:
