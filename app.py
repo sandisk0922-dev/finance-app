@@ -130,6 +130,10 @@ TERMS = {
     "interest_cov": ("이자보상배율", "영업이익이 1년 이자 비용의 몇 배인지예요.",
                      "1년 이익이 300만 원, 대출 이자가 100만 원이면 3배예요.",
                      "1배보다 작으면 번 돈으로 이자도 못 내는 상태예요. 적자면 '—'로 나와요."),
+    "netdebt_ebitda": ("순부채 ÷ EBITDA", "빌린 돈에서 가진 현금을 뺀 '진짜 빚(순부채)'이 1년 EBITDA(영업이익 + 감가상각비)의 몇 배인지예요. 번 돈을 다 빚 갚는 데 쓰면 몇 년 걸리는지 보는 거예요.",
+                       "가게가 은행에 3,000만 원 빚이 있고 금고에 1,000만 원 있으면 진짜 빚은 2,000만 원이에요. 1년에 1,000만 원씩 벌면 2배, 즉 2년이면 다 갚아요.",
+                       "3배보다 크면 주의, 5배보다 크면 위험한 편이에요. 현금이 빚보다 많으면 '순현금'으로 보여줘요(아주 좋아요). EBITDA가 적자면 '해당 없음'이에요. "
+                       "GM·포드처럼 자동차 할부 금융 회사를 같이 가진 곳은 할부 빌려주려고 빌린 돈까지 합쳐져서 높게 나와요."),
     "price": ("1주 가격", "주식 1주를 사려면 내야 하는 돈이에요. 가장 최근 거래일의 마지막 가격(종가)이에요.",
               "떡볶이 가게를 1,000조각으로 나눴을 때, 그중 1조각의 가격이에요.",
               "1주 가격만으로 비싼지 싼지는 몰라요. 회사가 버는 돈과 같이 봐야 해요 (PER, PBR, PSR 참고)."),
@@ -144,6 +148,37 @@ TERMS = {
     "pe": ("PER (주가수익비율)", "회사 몸값이 1년 순이익의 몇 배인지예요. 시가총액 ÷ 최근 12개월 순이익.",
            "1년에 1억 원 남기는 가게를 15억 원에 사면 PER은 15배예요. 지금 이익 그대로라면 본전 찾는 데 15년 걸린다는 뜻이에요.",
            "낮을수록 버는 돈에 비해 싼 편, 높을수록 기대가 큰 편이에요. 적자 회사는 계산할 수 없어서 '적자'로 보여줘요."),
+    "ni_growth": ("순이익 성장률", "최근 12개월 순이익이 1년 전(그 전 12개월)보다 몇 % 늘었는지예요.",
+                  "작년에 1억 원 남긴 가게가 올해 1억 2,000만 원을 남기면 순이익 성장률은 20%예요.",
+                  "1년 전에 적자였으면 '몇 % 늘었다'를 계산할 수 없어서 '—'로 나와요."),
+    "peg": ("PEG (성장 고려한 PER)", "PER을 이익 성장률(%)로 나눈 값이에요. PER ÷ 순이익 성장률(%). 비싼 가격이 빠른 성장으로 설명되는지 봐요.",
+            "A 가게와 B 가게 모두 PER 20배예요. A는 이익이 매년 40%씩, B는 10%씩 늘어요. A의 PEG는 20÷40=0.5, B는 20÷10=2예요. 값은 같아도 A가 훨씬 빨리 커서 '성장에 비해' 싼 편이에요.",
+            "1보다 낮으면 성장에 비해 싼 편, 1 근처면 적당, 2보다 높으면 성장에 비해 비싼 편으로 봐요. "
+            "이런 경우엔 '해당 없음'으로 보여줘요: 지금 적자(PER이 없음), 1년 전 적자(성장률 계산 불가), 이익이 줄었음(성장률 0 이하), "
+            "성장률이 300% 넘게 너무 큼(1년 전 이익이 아주 작아서 숫자가 부풀려져 믿기 어려움). 과거 1년 성장률로 계산해서, 앞으로도 그만큼 큰다는 보장은 없어요."),
+    "ev_ebitda": ("EV/EBITDA", "회사를 빚까지 통째로 사는 값(EV)이 1년 동안 장사로 번 현금성 이익(EBITDA)의 몇 배인지예요. "
+                  "EV = 시가총액 + 빌린 돈 − 가진 현금. EBITDA = 영업이익 + 감가상각비.",
+                  "가게 값이 10억 원인데 빚이 2억 원 있고 금고에 1억 원이 있으면, 통째로 사는 값(EV)은 11억 원이에요. "
+                  "이 가게가 1년에 튀김기 값 나눠 적은 것(감가상각) 빼기 전 기준으로 1억 원을 벌면 EV/EBITDA는 11배예요.",
+                  "낮을수록 싼 편이에요. PER과 달리 빚과 현금까지 따져서, 빚이 많은 회사와 적은 회사를 공정하게 비교할 수 있어요. "
+                  "EBITDA가 0이거나 마이너스면 '해당 없음'이에요."),
+    "rel_val": ("상대가치 평가", "같은 업종 회사들과 PER, PBR, EV/EBITDA를 나란히 놓고, 우리 회사가 업종 '중간값'보다 싼지 비싼지 보는 방법이에요.",
+                "같은 동네 떡볶이 가게 5곳의 가게 값이 1년 이익의 10배, 12배, 15배, 18배, 30배예요. 가운데(중간값)는 15배예요. "
+                "우리 가게가 9배면 동네 가게들보다 싸게 팔리는 거예요. (예: 포드 PER이 GM보다 많이 낮으면 상대적으로 싸다고 봐요)",
+                "간단하지만 약점이 있어요. 동네 전체 떡볶이 가게 값이 다 같이 너무 비싸거나 너무 싸면, 우리 가게가 '상대적으로 싸다'는 판단도 같이 틀려요. "
+                "또 싼 데는 이유(성장이 느림, 빚이 많음, 사건·사고)가 있을 수 있어서 뉴스와 같이 봐야 해요."),
+    "fmp": ("FMP (Financial Modeling Prep)", "미국 회사 재무·주가·애널리스트 예상치를 모아 주는 회사예요. 무료는 하루 250번, 일부 종목만 돼요.",
+            "동네 떡볶이 가게들 장부를 대신 정리해 주는 회계사무소예요. 우리가 직접 장부(SEC)를 보고 계산한 것과 비교해 볼 수 있어요.",
+            "우리 계산과 FMP 값이 조금 다를 수 있어요(주가 날짜, 주식 수, 계산 방법 차이). 크게 다르면 둘 다 의심해 봐요. 표에서 '(FMP)'가 붙은 칸은 우리 계산이 비어서 FMP 값으로 채운 거예요."),
+    "fmp_peg": ("PEG (FMP 계산)", "FMP가 계산한 PEG예요. 위 PEG(우리 계산)와 같은 뜻이지만, FMP는 주당순이익(EPS) 성장률을 써요.",
+                "우리 계산은 가게 전체 이익이 얼마나 늘었나, FMP는 '조각 1개당' 이익이 얼마나 늘었나로 봐요. 조각(주식)을 새로 많이 찍으면 둘이 달라져요.",
+                "두 값이 비슷하면 믿을 만해요. 많이 다르면 주식 수가 크게 늘었거나 줄었을 수 있어요. 마이너스면 이익이 줄었다는 뜻이에요."),
+    "fmp_fwd_pe": ("예상 PER (FMP)", "지금 주가 ÷ 애널리스트들이 예상한 '올해(아직 안 끝난 회계연도) 주당순이익'이에요.",
+                   "작년엔 가게가 1억 원 남겼지만, 전문가들이 올해는 2억 원 남길 거래요. 가게 값이 20억 원이면 지난 이익으로는 PER 20배, 올해 예상으로는 10배예요.",
+                   "PER보다 낮으면 이익이 늘 거라는 예상이에요. 예상은 틀릴 수 있어요. 애널리스트가 적을수록 덜 믿을 만해요."),
+    "fmp_fwd_peg": ("예상 PEG (FMP)", "예상 PER ÷ 앞으로 예상되는 이익 성장률(%)이에요. 지난 1년이 아니라 앞으로의 성장으로 계산해요.",
+                    "전문가들이 우리 가게 이익이 내년에 30% 늘 거라고 해요. 예상 PER이 15배면 예상 PEG는 15÷30=0.5예요.",
+                    "보는 법은 PEG와 같아요. 1보다 낮으면 앞으로의 성장에 비해 싼 편, 2보다 높으면 비싼 편이에요. 예상 이익이 줄면 '해당 없음'이에요."),
     "roe": ("ROE (자기자본이익률)", "주인(주주)이 넣은 돈으로 1년에 몇 %를 벌었는지예요. 순이익 ÷ 순자산.",
             "사장님 돈 1억 원으로 가게를 차려서 1년에 2,000만 원을 남기면 ROE는 20%예요.",
             "높을수록 돈을 잘 굴리는 회사예요. 보통 10~15%보다 높으면 좋은 편이에요. 빚이 아주 많으면 ROE가 부풀려질 수 있어요."),
@@ -251,6 +286,10 @@ def pct(v, plus=False):
 
 def times(v):
     return f"{v:,.1f}배" if isnum(v) else "—"
+
+
+def peg_fmt(v):
+    return v if isinstance(v, str) else (f"{v:,.2f}" if isnum(v) else "—")
 
 
 def div(a, b):
@@ -531,6 +570,135 @@ def company_info_us(cik):
     return {"website": (sub.get("website") or "").strip(), "ir": (sub.get("investorWebsite") or "").strip(),
             "industry": sub.get("sicDescription") or "", "place": ", ".join(x for x in [addr.get("city"), addr.get("stateOrCountryDescription")] if x),
             "fy_end": sub.get("fiscalYearEnd") or ""}
+
+
+# ─────────────────────────────────────────────
+# Financial Modeling Prep (FMP, 선택) — 키가 없거나 실패하면 그냥 안 써요
+# 무료: 하루 250번, 일부 종목만. 회사 1곳에 3번 쓰고 12시간 저장해요.
+# ─────────────────────────────────────────────
+def fmp_key():
+    k = os.environ.get("FMP_API_KEY")
+    if not k:
+        try:
+            k = st.secrets.get("FMP_API_KEY")
+        except Exception:
+            k = None
+    return (k or "").strip() or None
+
+
+def fmp_get(path, **params):
+    """결과: (자료 목록 또는 None, 안 될 때 이유). 오류 글에 키가 섞이지 않게 이유는 정해진 말로만 돌려줘요."""
+    if TEST_DIR:
+        p = _test_file(f"fmp_{path}_{params.get('symbol', '')}.json")
+        if not p:
+            return None, "자료 없음"
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        key = fmp_key()
+        if not key:
+            return None, "키 없음"
+        try:
+            r = requests.get(f"https://financialmodelingprep.com/stable/{path}", params=dict(params, apikey=key),
+                             headers=WEB_HEADERS, timeout=15)
+        except requests.RequestException:
+            return None, "연결 실패"
+        if r.status_code in (401, 403):
+            return None, "키가 틀렸거나 막힘"
+        if r.status_code == 402:
+            return None, "무료 범위 밖 종목"
+        if r.status_code == 429:
+            return None, "오늘 무료 횟수(250번) 다 씀"
+        if r.status_code != 200:
+            return None, f"오류 {r.status_code}"
+        try:
+            data = r.json()
+        except ValueError:
+            return None, "응답 이상"
+    if isinstance(data, dict):
+        msg = str(data.get("Error Message") or data.get("message") or "")
+        if "limit" in msg.lower():
+            return None, "오늘 무료 횟수(250번) 다 씀"
+        if msg:
+            return None, "무료 범위 밖 종목" if "premium" in msg.lower() or "subscription" in msg.lower() else "응답 이상"
+        data = [data]
+    if not isinstance(data, list) or not data:
+        return None, "자료 없음"
+    return data, ""
+
+
+def _fmp_num(d, *names):
+    for n in names:
+        v = d.get(n)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            return float(v)
+    return None
+
+
+@st.cache_data(ttl=60 * 60 * 12, show_spinner=False)
+def fmp_data(symbol):
+    """FMP에서 비율(최근 12개월)과 애널리스트 예상 EPS를 받아요. 결과: (값 사전, 안 될 때 이유)"""
+    out = {}
+    sym = symbol.replace(".", "-")
+    rt, why = fmp_get("ratios-ttm", symbol=sym)
+    if rt is None and why in ("키 없음", "키가 틀렸거나 막힘", "오늘 무료 횟수(250번) 다 씀", "연결 실패"):
+        return {}, why
+    if rt:
+        d = rt[0]
+        out["pe"] = _fmp_num(d, "priceToEarningsRatioTTM", "peRatioTTM")
+        out["peg"] = _fmp_num(d, "priceToEarningsGrowthRatioTTM", "pegRatioTTM")
+        out["fwd_peg"] = _fmp_num(d, "forwardPriceToEarningsGrowthRatioTTM")
+        out["pb"] = _fmp_num(d, "priceToBookRatioTTM", "priceBookValueRatioTTM")
+        out["ev_ebitda"] = _fmp_num(d, "enterpriseValueMultipleTTM")
+    km, _ = fmp_get("key-metrics-ttm", symbol=sym)
+    if km:
+        d = km[0]
+        out["ev_ebitda"] = out.get("ev_ebitda") or _fmp_num(d, "evToEBITDATTM", "enterpriseValueOverEBITDATTM")
+        out["roe"] = _fmp_num(d, "returnOnEquityTTM", "roeTTM")
+    est, _ = fmp_get("analyst-estimates", symbol=sym, period="annual", page=0, limit=10)
+    if est:
+        today = dt.date.today()
+        rows = []
+        for e in est:
+            try:
+                d = dt.date.fromisoformat(str(e.get("date"))[:10])
+            except ValueError:
+                continue
+            eps = _fmp_num(e, "epsAvg", "estimatedEpsAvg")
+            if eps is not None:
+                rows.append((d, eps, int(_fmp_num(e, "numAnalystsEps", "numberAnalystsEstimatedEps") or 0)))
+        rows.sort()
+        nxt = [r for r in rows if r[0] > today]
+        if nxt:  # 아직 안 끝난 가장 가까운 회계연도 = '올해 예상', 그다음 해 = '내년 예상'
+            out["eps_fy1"], out["eps_fy1_date"], out["eps_n"] = nxt[0][1], nxt[0][0], nxt[0][2]
+            if len(nxt) > 1:
+                out["eps_fy2"], out["eps_fy2_date"] = nxt[1][1], nxt[1][0]
+    out = {k: v for k, v in out.items() if v is not None}
+    return out, ("" if out else (why or "자료 없음"))
+
+
+def fmp_apply(m, f):
+    """FMP 값을 지표에 붙여요. ① FMP 전용 줄(fmp_...) ② 우리 계산이 비어 있으면(문자 '적자' 등은 그대로) FMP 값으로 채우고 표시"""
+    m["fmp_src"] = set()
+    price = m.get("price")
+    m["fmp_peg"] = f.get("peg") if not isnum(f.get("peg")) or f["peg"] > 0 else "해당 없음 (이익 감소·적자)"
+    fy1, fy2 = f.get("eps_fy1"), f.get("eps_fy2")
+    m["fmp_fwd_pe"] = (price / fy1 if isnum(price) and isnum(fy1) and fy1 > 0
+                       else ("해당 없음 (예상도 적자)" if isnum(fy1) and fy1 <= 0 else None))
+    if isnum(f.get("fwd_peg")) and f["fwd_peg"] > 0:
+        m["fmp_fwd_peg"] = f["fwd_peg"]
+    elif isinstance(m["fmp_fwd_pe"], float) and isnum(fy2) and fy2 > fy1:
+        m["fmp_fwd_peg"] = m["fmp_fwd_pe"] / ((fy2 / fy1 - 1) * 100)
+    elif isinstance(m["fmp_fwd_pe"], float) and isnum(fy2):
+        m["fmp_fwd_peg"] = "해당 없음 (예상 이익 감소)"
+    else:
+        m["fmp_fwd_peg"] = None
+    m["fmp_n"] = f.get("eps_n")
+    for k in ("pe", "pb", "ev_ebitda", "roe", "peg"):
+        if m.get(k) is None and isnum(f.get(k)):
+            m[k] = f[k]
+            m["fmp_src"].add(k)
+    return m
 
 
 # ─────────────────────────────────────────────
@@ -1006,6 +1174,55 @@ def metrics(c, price):
     else:
         m["pe"] = div(m["mktcap"], m["ni"])
     m["roe"] = div(m["ni"], bs["equity"]) if isnum(bs["equity"]) and bs["equity"] > 0 else None
+    # 순부채 ÷ EBITDA (차입금 − 현금·투자자산)
+    m["ebitda"] = m["op"] + (m["da"] if isnum(m["da"]) else 0.0) if isnum(m["op"]) else None
+    if not isnum(bs["debt"]) and not isnum(bs["cash_inv"]):
+        m["netdebt_ebitda"] = None
+    else:
+        nd = (bs["debt"] if isnum(bs["debt"]) else 0.0) - (bs["cash_inv"] if isnum(bs["cash_inv"]) else 0.0)
+        if nd <= 0:
+            m["netdebt_ebitda"] = "순현금"
+        elif not isnum(m["ebitda"]):
+            m["netdebt_ebitda"] = None
+        elif m["ebitda"] <= 0:
+            m["netdebt_ebitda"] = "해당 없음 (EBITDA 적자)"
+        else:
+            m["netdebt_ebitda"] = nd / m["ebitda"]
+    # EV/EBITDA
+    if isnum(m["mktcap"]) and (isnum(bs["cash_inv"]) or isnum(bs["debt"])):
+        m["ev"] = m["mktcap"] + (bs["debt"] if isnum(bs["debt"]) else 0.0) - (bs["cash_inv"] if isnum(bs["cash_inv"]) else 0.0)
+    else:
+        m["ev"] = None
+    if not isnum(m["ev"]) or not isnum(m["ebitda"]):
+        m["ev_ebitda"] = None
+    elif m["ebitda"] <= 0:
+        m["ev_ebitda"] = "해당 없음 (EBITDA 적자)"
+    elif m["ev"] <= 0:
+        m["ev_ebitda"] = "해당 없음 (현금이 몸값보다 많음)"
+    else:
+        m["ev_ebitda"] = m["ev"] / m["ebitda"]
+    # 순이익 성장률(1년 전 같은 기간 대비)과 PEG
+    m["ni_growth"], prev_ni = None, None
+    ns = ttm_s.get("ni") if use_ttm else (a["ni"].dropna() if len(a) and "ni" in a else None)
+    if d is not None and ns is not None and len(ns) and isnum(m["ni"]):
+        prev_ni = val_at(ns, d - dt.timedelta(days=365), tol=25)
+        if isnum(prev_ni) and prev_ni > 0:
+            m["ni_growth"] = m["ni"] / prev_ni - 1
+    pe, g = m["pe"], m["ni_growth"]
+    if isinstance(pe, str):
+        m["peg"] = "해당 없음 (적자)"
+    elif not isnum(pe):
+        m["peg"] = None
+    elif isnum(prev_ni) and prev_ni <= 0:
+        m["peg"] = "해당 없음 (1년 전 적자)"
+    elif not isnum(g):
+        m["peg"] = None
+    elif g <= 0:
+        m["peg"] = "해당 없음 (이익 감소)"
+    elif g > 3:
+        m["peg"] = "해당 없음 (성장 너무 큼)"
+    else:
+        m["peg"] = pe / (g * 100)
     if isnum(m["fcf"]) and isnum(bs["cash_inv"]):
         m["runway"] = "걱정 적음" if m["fcf"] >= 0 else bs["cash_inv"] / (-m["fcf"] / 12)
     else:
@@ -1288,6 +1505,46 @@ def find_peers(market, me, cik):
         if b is not None:
             rows.append((sym, b))
     return my_beta, why, rows, ("KODEX 200(코스피200)" if kr else "S&P500(SPY)")
+
+
+REL_MAX = {"US": 6, "KR": 4}  # 상대가치 비교에 쓸 같은 업종 회사 수 (한국은 받아오는 데 오래 걸려서 적게)
+REL_KEYS = [("PER", "pe"), ("PBR", "pb"), ("EV/EBITDA", "ev_ebitda")]
+
+
+def rel_row(market, sym):
+    """같은 업종 회사 하나의 PER·PBR·EV/EBITDA. 못 받으면 None"""
+    kr = market == "KR"
+    if kr:
+        row, _ = find_kr(sym)
+        if row is None:
+            return None
+        c = load_company_kr(str(row["corp_code"]), str(row["name"]), str(row["code"]))
+        name = str(row["name"])
+    else:
+        hit = tickers[tickers["ticker"] == sym]
+        if not len(hit):
+            return None
+        c = load_company(int(hit.iloc[0]["cik"]), sym, str(hit.iloc[0]["name"]))
+        name = str(hit.iloc[0]["name"])
+    if not c.get("ok"):
+        return None
+    hist = (price_history_kr if kr else price_history)(sym)[0]
+    if not len(hist):
+        return None
+    m = metrics(c, float(hist.iloc[-1]))  # 비율이라 원화·달러 상관없어요
+    return {"sym": sym, "name": name, **{k: m.get(k) for _, k in REL_KEYS}}
+
+
+def rel_compare(my_val, peer_vals):
+    """(업종 중간값, 차이 비율, 판정). 판정: 'cheap' / 'pricey' / 'similar' / None"""
+    vals = sorted(v for v in peer_vals if isnum(v) and v > 0)
+    if len(vals) < 2:
+        return None, None, None
+    med = float(pd.Series(vals).median())
+    if not isnum(my_val) or my_val <= 0:
+        return med, None, None
+    gap = my_val / med - 1
+    return med, gap, ("cheap" if gap <= -0.15 else "pricey" if gap >= 0.15 else "similar")
 
 
 def pick_low_high(my_beta, rows):
@@ -1666,7 +1923,16 @@ for r in picked:
     price = mp or (float(hist.iloc[-1]) if len(hist) else None)
     c["color"] = COLORS[len(companies) % 3]
     companies.append(c)
-    mets.append(metrics(c, price))
+    mm = metrics(c, price)
+    c["fmp_why"] = None
+    if not kr and (fmp_key() or TEST_DIR):
+        try:
+            fd, c["fmp_why"] = fmp_data(str(c["ticker"]))
+        except Exception:
+            fd, c["fmp_why"] = {}, "연결 실패"
+        if fd:
+            mm = fmp_apply(mm, fd)
+    mets.append(mm)
 
 if not companies:
     st.stop()
@@ -1710,7 +1976,7 @@ if len(picked) == 1 and len(companies) == 1:
             elif err is None:
                 st.info("이 회사는 주가 기록이 2년이 안 돼서 베타를 계산할 수 없어요.")
 
-SECTIONS = ["한눈에", "비율 비교", "추세", "분기", "현금흐름", "주가", "뉴스·공시", "회사·체크"]
+SECTIONS = ["한눈에", "비율 비교", "상대가치", "추세", "분기", "현금흐름", "주가", "뉴스·공시", "회사·체크"]
 if st.session_state.get("section") not in SECTIONS:
     st.session_state["section"] = SECTIONS[0]
 section = nav("메뉴", SECTIONS, "section")
@@ -1742,6 +2008,7 @@ if section == "한눈에":
             + row_html("매출 성장률 (1년 전보다)", pct(m["rev_growth"], True), "rev_growth", sign_cls(m["rev_growth"]))
             + row_html("영업이익률", pct(m["op_margin"]), "op_margin", sign_cls(m["op_margin"]))
             + row_html("PER", m["pe"] if isinstance(m["pe"], str) else times(m["pe"]), "pe")
+            + row_html("PEG", peg_fmt(m["peg"]), "peg")
             + row_html("ROE", pct(m["roe"]), "roe", sign_cls(m["roe"]))
             + row_html("잉여현금흐름", money(m["fcf"]), "fcf", sign_cls(m["fcf"]))
             + row_html("현금 + 투자자산", money(m["cash_inv"]), "cash_inv")
@@ -1864,6 +2131,11 @@ def checkpoints(c, m):
     pe = m.get("pe")
     if isnum(pe) and pe > 40:
         add(2, "높은 기대를 채우는지", f"PER {pe:,.0f}배로 기대가 큰 가격이에요. 실적이 기대에 못 미치면 주가가 크게 흔들릴 수 있어요.", "주가", ["pe"])
+    peg = m.get("peg")
+    if isnum(peg) and peg > 2:
+        add(2, "성장에 비해 비싼지", f"PEG {peg:.1f}로 이익이 크는 속도에 비해 가격이 높은 편이에요. 성장이 더 빨라지는지 봐요.", "비율 비교", ["peg"])
+    elif isnum(peg) and peg < 1:
+        add(3, "성장에 비해 싼 편인지", f"PEG {peg:.1f}로 이익이 크는 속도에 비해 가격이 낮은 편이에요. 이 성장이 계속될 수 있는지 봐요.", "비율 비교", ["peg", "ni_growth"])
     if isnum(m.get("ps")) and m["ps"] > 20:
         add(2, "몸값에 비해 매출이 충분한지", f"PSR {m['ps']:,.0f}배로 매출에 비해 아주 비싼 편이에요. 매출이 빨리 따라와야 해요.", "비율 비교", ["ps"])
     if isnum(m.get("debt_equity")) and m["debt_equity"] > 2:
@@ -1902,11 +2174,18 @@ ROWS = [
     ("안정성", "부채비율", "debt_equity", pct),
     ("안정성", "현금 ÷ 차입금", "cash_debt", lambda v: v if isinstance(v, str) else times(v)),
     ("안정성", "이자보상배율", "interest_cov", times),
+    ("안정성", "순부채 ÷ EBITDA", "netdebt_ebitda", lambda v: v if isinstance(v, str) else times(v)),
     ("성장성", "매출 성장률 (1년)", "rev_growth", lambda v: pct(v, True)),
     ("성장성", "3년 연평균 성장률", "rev_cagr", lambda v: pct(v, True)),
+    ("성장성", "순이익 성장률 (1년)", "ni_growth", lambda v: pct(v, True)),
     ("주가", "시가총액", "mktcap", money),
     ("주가", "PER", "pe", lambda v: v if isinstance(v, str) else times(v)),
+    ("주가", "PEG", "peg", peg_fmt),
+    ("주가", "PEG (FMP 계산)", "fmp_peg", peg_fmt),
+    ("주가", "예상 PER (FMP)", "fmp_fwd_pe", lambda v: v if isinstance(v, str) else times(v)),
+    ("주가", "예상 PEG (FMP)", "fmp_fwd_peg", peg_fmt),
     ("주가", "PBR", "pb", times),
+    ("주가", "EV/EBITDA", "ev_ebitda", lambda v: v if isinstance(v, str) else times(v)),
     ("주가", "PSR", "ps", times),
     ("생존력", "현금 버틸 기간", "runway", runway_text),
 ]
@@ -1925,7 +2204,10 @@ if section == "비율 비교":
         marks.append(mk)
     head = "<tr><th>항목</th>" + "".join(f"<th>{dot(c)}{html.escape(c['ticker'])}</th>" for c in companies) + "</tr>"
     body, cur = "", None
+    has_fmp = any("fmp_src" in m for m in mets)
     for group, name, key, fmt in ROWS:
+        if key.startswith("fmp_") and not has_fmp:
+            continue  # FMP 키가 없으면 예전 표 그대로
         if group != cur:
             body += f"<tr class='grp'><td colspan='{len(companies) + 1}'>{group}</td></tr>"
             cur = group
@@ -1933,7 +2215,9 @@ if section == "비율 비교":
         for ci, m in enumerate(mets):
             v = m.get(key)
             txt = "자본 마이너스" if key == "debt_equity" and m.get("equity_negative") else fmt(v)
-            cls = sign_cls(v) if key in ("op_margin", "net_margin", "fcf_margin", "rev_growth", "rev_cagr", "roe") else ""
+            if key in m.get("fmp_src", ()):
+                txt += " (FMP)"
+            cls = sign_cls(v) if key in ("op_margin", "net_margin", "fcf_margin", "rev_growth", "rev_cagr", "roe", "ni_growth") else ""
             mk = marks[ci].get(key)
             if mk:
                 pri = min(x[1] for x in mk)
@@ -1950,6 +2234,17 @@ if section == "비율 비교":
     pr = " · ".join(f"{c['ticker']} {price_fmt(m['price']) if isnum(m['price']) else '주가 없음'}"
                     for c, m in zip(companies, mets))
     st.caption(f"계산에 쓴 주가: {pr}. 주가가 없으면 맨 위 ⚙️ 설정에서 직접 입력할 수 있어요.")
+    fmp_state = [(c["ticker"], c.get("fmp_why")) for c, m in zip(companies, mets) if c.get("market") != "KR"]
+    if has_fmp or any(w for _, w in fmp_state):
+        parts = []
+        for (tk, why), m in zip(fmp_state, [m for c, m in zip(companies, mets) if c.get("market") != "KR"]):
+            if "fmp_src" in m:
+                n = f", 애널리스트 {m['fmp_n']}명 예상" if m.get("fmp_n") else ""
+                parts.append(f"{tk} 받음{n}")
+            else:
+                parts.append(f"{tk} 못 받음({why or '자료 없음'})")
+        st.caption("FMP: " + " · ".join(parts) + ". '(FMP)'가 붙은 칸은 SEC 자료가 비어서 FMP 값으로 채운 거예요. 한국 회사는 FMP를 쓰지 않아요.")
+        explain("fmp", "ⓘ FMP란?")
 
     # 중점 체크 순서대로 보기
     st.markdown("#### 🎯 중점 체크, 순서대로 보기")
@@ -1973,11 +2268,100 @@ if section == "비율 비교":
             "회사 숫자를 정해진 규칙에 넣어 보고, 해당되는 점을 **급한 것부터** 최대 5개까지 골랐어요.\n\n"
             "1. **🔴 위험 (가장 먼저)**: 회사가 버티는 것 자체가 걱정되는 경우예요. 현금이 2년 안에 바닥날 속도이거나, 빚이 재산보다 많아요(자본 마이너스).\n"
             "2. **🟠 주의**: 지금 당장 문제는 아니지만 나빠지면 위험해지는 경우예요. 적자, 매출 감소, 빚 부담(부채비율 200% 넘음), 유동비율 1배 미만, 새 주식을 많이 발행한 경우예요.\n"
-            "3. **🔵 확인**: 기대가 크거나 특이한 점이라 확인이 필요한 경우예요. 매출 30% 넘게 성장, PER 40배 넘음, PSR 20배 넘음, PBR 1배 미만, 주식 보상이 매출의 15% 넘음.\n"
-            "4. **🟢 강점**: 잘하고 있는 점이 계속되는지 보는 경우예요. ROE 15% 넘음, 이익과 남는 현금이 모두 플러스.\n"
+            "3. **🔵 확인**: 기대가 크거나 특이한 점이라 확인이 필요한 경우예요. 매출 30% 넘게 성장, PER 40배 넘음, PEG 2 넘음, PSR 20배 넘음, PBR 1배 미만, 주식 보상이 매출의 15% 넘음.\n"
+            "4. **🟢 강점**: 잘하고 있는 점이 계속되는지 보는 경우예요. ROE 15% 넘음, PEG 1 미만, 이익과 남는 현금이 모두 플러스.\n"
             "5. **⚪ 참고**: 모든 회사에 공통으로 보면 좋은 점이에요. 한국 회사는 환율 영향, 그리고 정치·안전 뉴스를 봐요.\n\n"
             "같은 단계 안에서는 위에 적은 순서대로 놓았어요. 이건 숫자로만 고른 **공부용 참고**이고, 투자 추천이 아니에요. "
             "같은 업종 회사끼리 비교할 때 더 정확해요.")
+
+
+# ─────────────────────────────────────────────
+# ②-2 상대가치 (같은 업종 회사들과 비교)
+# ─────────────────────────────────────────────
+REL_WORD = {"cheap": ("🟢 업종보다 싼 편", "#22a559"), "pricey": ("🔴 업종보다 비싼 편", "#e5484d"),
+            "similar": ("⚪ 업종과 비슷", "#8b919c")}
+
+if section == "상대가치":
+    st.markdown("### ⚖️ 상대가치 평가")
+    st.markdown("<div class='muted'>같은 업종 회사들과 PER·PBR·EV/EBITDA를 비교해서, 업종 중간값보다 싼지 비싼지 봐요.</div>",
+                unsafe_allow_html=True)
+    explain("rel_val", "ⓘ 상대가치 평가란? (떡볶이 가게 비유)")
+    st.warning("⚠️ **꼭 기억하세요**: 업종 전체가 비싸거나(거품) 싸면, 이 비교도 같이 틀려요. "
+               "'업종보다 싸다'는 '절대로 싸다'가 아니에요. 싼 데는 이유가 있을 수도 있어요.")
+    tk = nav("회사", [c["ticker"] for c in companies], "rel_pick")
+    ci = next(i for i, c in enumerate(companies) if c["ticker"] == tk)
+    c, m = companies[ci], mets[ci]
+    kr = c.get("market") == "KR"
+    me_sym = str(c["code"] if kr else c["ticker"])
+    key = f"rel_done_{me_sym}"
+    if st.button("같은 업종 회사와 비교하기", key=f"rel_go_{me_sym}", type="primary") or st.session_state.get(key):
+        st.session_state[key] = True
+        with st.spinner("같은 업종 회사들의 재무와 주가를 받는 중이에요... (처음엔 30초~1분" + (", 한국 회사는 더 걸려요)" if kr else ")")):
+            try:
+                cands, why = peer_candidates({"market": c.get("market", "US"), "code": me_sym, "ticker": me_sym,
+                                              "cik": int(c.get("cik") or 0)})
+            except Exception:
+                cands, why = [], ""
+            peers = []
+            for sym in cands:
+                if len(peers) >= REL_MAX["KR" if kr else "US"]:
+                    break
+                try:
+                    r = rel_row("KR" if kr else "US", sym)
+                except Exception:
+                    r = None
+                if r and any(isnum(r[k]) for _, k in REL_KEYS):
+                    peers.append(r)
+        if len(peers) < 2:
+            st.info("같은 업종에서 숫자를 비교할 수 있는 회사를 2곳 이상 찾지 못했어요. "
+                    "비교하고 싶은 회사를 검색창에 쉼표로 직접 넣고 '비율 비교'에서 봐 주세요.")
+        else:
+            st.caption(f"찾은 곳: {why} · 비교한 회사 {len(peers)}곳 · 중간값 = 크기 순으로 줄 세웠을 때 가운데 값")
+            fmt = lambda v: v if isinstance(v, str) else times(v)  # noqa: E731
+            # 판정 카드
+            cards, verdicts = [], []
+            for label, k in REL_KEYS:
+                med, gap, vd = rel_compare(m.get(k), [p[k] for p in peers])
+                mine = m.get(k)
+                if med is None:
+                    body = "비교할 수 있는 회사가 부족해요."
+                elif vd is None:
+                    body = (f"우리 회사는 {html.escape(fmt(mine) if mine is not None else '—')}라서 비교할 수 없어요. "
+                            f"(업종 중간값 {med:,.1f}배)")
+                else:
+                    verdicts.append(vd)
+                    word, col = REL_WORD[vd]
+                    diff = f"중간값보다 {abs(gap) * 100:,.0f}% {'낮아요' if gap < 0 else '높아요'}" if vd != "similar" else "중간값과 15% 안쪽 차이예요"
+                    body = (f"<b style='color:{col}'>{word}</b><br>우리 {mine:,.1f}배 · 업종 중간값 {med:,.1f}배<br>"
+                            f"<span class='muted'>{diff}</span>")
+                cards.append(f"<div class='card'><div class='tk'>{label}</div>{body}</div>")
+            st.markdown("<div class='cards'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
+            if verdicts:
+                n_c, n_p = verdicts.count("cheap"), verdicts.count("pricey")
+                if n_c > n_p:
+                    summ = f"비교한 {len(verdicts)}개 중 {n_c}개에서 같은 업종보다 **싼 편**이에요."
+                elif n_p > n_c:
+                    summ = f"비교한 {len(verdicts)}개 중 {n_p}개에서 같은 업종보다 **비싼 편**이에요."
+                else:
+                    summ = "같은 업종과 비교해 **뚜렷하게 싸거나 비싸지 않아요**."
+                st.markdown(f"**한 줄 정리**: {c['ticker']}은(는) {summ} 싸면 '왜 싼지'(성장 느림·빚·사건), "
+                            "비싸면 '그만큼 더 빨리 크는지'를 추세·뉴스에서 같이 확인해요.")
+            # 회사별 표
+            head = "<tr><th>회사</th>" + "".join(f"<th>{l}</th>" for l, _ in REL_KEYS) + "</tr>"
+            body = (f"<tr style='font-weight:700;background:{c['color']}1f'><td>{dot(c)}{html.escape(c['ticker'])} (우리)</td>"
+                    + "".join(f"<td class='v'>{html.escape(fmt(m.get(k)))}</td>" for _, k in REL_KEYS) + "</tr>")
+            for p in peers:
+                nm = p["name"] if kr else f"{p['sym']} · {p['name']}"
+                body += (f"<tr><td>{html.escape(nm[:28])}</td>"
+                         + "".join(f"<td class='v'>{html.escape(fmt(p[k]))}</td>" for _, k in REL_KEYS) + "</tr>")
+            meds = [rel_compare(None, [p[k] for p in peers])[0] for _, k in REL_KEYS]
+            body += ("<tr class='grp'><td>업종 중간값</td>"
+                     + "".join(f"<td class='v'>{times(v)}</td>" for v in meds) + "</tr>")
+            st.markdown(f"<table class='rt'>{head}{body}</table>", unsafe_allow_html=True)
+            for label, k in REL_KEYS:
+                explain(k, f"ⓘ {label}란?")
+            st.caption("'해당 없음'이나 '적자'인 회사는 중간값 계산에서 빼요. 업종 묶음은 참고용이라 사업이 조금 다른 회사가 섞일 수 있어요. "
+                       "공부용 참고이고, 투자 추천이 아니에요.")
 
 
 # ─────────────────────────────────────────────
@@ -2018,6 +2402,7 @@ if section == "추세":
                 "총이익률": [pct(v) for v in ratio_s(a, "gross")],
                 "영업이익률": [pct(v) for v in ratio_s(a, "op")],
                 "순이익률": [pct(v) for v in ratio_s(a, "ni")],
+                "순이익 성장률": [pct(v, True) if isnum(p) and p > 0 else "—" for v, p in zip(a["ni"].pct_change(), a["ni"].shift(1))] if "ni" in a else ["—"] * len(a),
                 "잉여현금흐름": [money(v) for v in a["fcf"]],
             })
             st.dataframe(t.iloc[::-1], hide_index=True, width="stretch")
