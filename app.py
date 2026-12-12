@@ -6,6 +6,7 @@ Company Finance comparing (무료 데이터: SEC 공시, 주가, 환율, Google 
     python -m streamlit run app.py
 """
 import datetime as dt
+import difflib
 import email.utils
 import html
 import io
@@ -344,15 +345,28 @@ def get_json(url):
     raise RuntimeError(last or "알 수 없는 오류")
 
 
+def norm(t):
+    """비교용 글자: 소문자로, 띄어쓰기·점·쉼표 같은 기호는 빼요 (예: 'Space X' → 'spacex')"""
+    return re.sub(r"[^0-9a-z가-힣]", "", str(t).lower())
+
+
+_TAIL = r"(\b(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|holdings?|group|sa|nv|ag|se|llc|lp|the|adr|ads)\b|/[a-z]+/|[.,])"
+
+
 @st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
 def ticker_table():
     data = get_json("https://www.sec.gov/files/company_tickers.json")
     rows = [{"ticker": v["ticker"].upper(), "name": v["title"], "cik": int(v["cik_str"])} for v in data.values()]
     # SEC 목록은 회사 규모(시가총액) 큰 순서라서, 이름으로 찾을 때 큰 회사가 먼저 나오게 순서를 그대로 둬요
-    return pd.DataFrame(rows).drop_duplicates("ticker").reset_index(drop=True)
+    df = pd.DataFrame(rows).drop_duplicates("ticker").reset_index(drop=True)
+    # 이름 찾기용: n = 기호 뺀 이름, core = 'Inc', 'Corp' 같은 꼬리말까지 뺀 이름 (예: 'spaceexplorationtechnologies')
+    df["n"] = df["name"].map(norm)
+    df["core"] = df["name"].str.lower().str.replace(_TAIL, "", regex=True).map(norm)
+    return df
 
 
-GOOD_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "20-F/A", "40-F", "6-K", "8-K", "10-KT"}
+GOOD_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "20-F/A", "40-F", "6-K", "8-K", "10-KT",
+              "S-1", "S-1/A", "F-1", "F-1/A", "424B4"}  # 상장 신청서(S-1)의 숫자도 써요: 막 상장한 회사의 지난 실적
 
 
 def _d(s):
@@ -733,7 +747,7 @@ def kr_table():
     """DART에 등록된 상장회사 목록 (회사 고유번호, 이름, 종목코드 6자리)"""
     if TEST_DIR:
         p = _test_file("kr_corps.json")
-        return pd.DataFrame(json.load(open(p, encoding="utf-8")) if p else [], columns=["corp_code", "name", "code"])
+        return pd.DataFrame(json.load(open(p, encoding="utf-8")) if p else [], columns=["corp_code", "name", "code", "eng"])
     r = requests.get("https://opendart.fss.or.kr/api/corpCode.xml", params={"crtfc_key": dart_key()}, timeout=(8, 25))
     r.raise_for_status()
     if not r.content.startswith(b"PK"):  # 압축파일이 아니면 DART가 보낸 오류 메시지예요 (키 문제 등)
@@ -744,7 +758,8 @@ def kr_table():
     for it in root.iter("list"):
         code = (it.findtext("stock_code") or "").strip()
         if code:
-            rows.append({"corp_code": it.findtext("corp_code").strip(), "name": it.findtext("corp_name").strip(), "code": code})
+            rows.append({"corp_code": it.findtext("corp_code").strip(), "name": it.findtext("corp_name").strip(), "code": code,
+                         "eng": (it.findtext("corp_eng_name") or "").strip()})
     return pd.DataFrame(rows)
 
 
@@ -1628,16 +1643,39 @@ KO_NAMES = {
     "시티그룹": "C", "씨티": "C", "찰스슈왑": "SCHW", "블랙스톤": "BX", "케이케이알": "KKR", "프로그레시브": "PGR", "처브": "CB",
     "에이아이지": "AIG", "메트라이프": "MET", "아메리칸타워": "AMT", "프롤로지스": "PLD", "리얼티인컴": "O", "에퀴닉스": "EQIX",
     "디지털리얼티": "DLR", "코노코필립스": "COP", "옥시덴탈": "OXY", "슐럼버거": "SLB", "뉴몬트": "NEM", "프리포트": "FCX",
+    "스페이스x": "SPCX", "스페이스엑스": "SPCX", "스페이스익스플로레이션": "SPCX",
     "린데": "LIN", "셔윈윌리엄스": "SHW", "다우": "DOW", "듀폰": "DD", "도요타": "TM", "토요타": "TM", "혼다": "HMC",
 }
+
+KO_LOOK = {norm(k): v for k, v in KO_NAMES.items()}  # 띄어쓰기·대소문자 상관없이 찾기용
 
 
 def has_hangul(t):
     return any("가" <= ch <= "힣" for ch in t)
 
 
+# 영어 별명·줄임말 (회사 공식 이름과 달라서 이름으로는 못 찾던 것들)
+EN_NAMES = {
+    "spacex": "SPCX", "spaceexploration": "SPCX", "spaceexplorationtechnologies": "SPCX",
+    "google": "GOOGL", "facebook": "META", "berkshire": "BRK-B", "berkshirehathaway": "BRK-B", "jpmorgan": "JPM",
+    "jpmorganchase": "JPM", "bankofamerica": "BAC", "bofa": "BAC", "goldman": "GS", "goldmansachs": "GS",
+    "tsmc": "TSM", "cocacola": "KO", "coke": "KO", "pepsi": "PEP", "exxon": "XOM", "exxonmobil": "XOM",
+    "att": "T", "tmobile": "TMUS", "pg": "PG", "procterandgamble": "PG", "procter": "PG", "jnj": "JNJ",
+    "johnsonandjohnson": "JNJ", "lilly": "LLY", "elililly": "LLY", "mcdonalds": "MCD", "disney": "DIS",
+    "microstrategy": "MSTR", "square": "XYZ", "block": "XYZ", "hp": "HPQ", "hewlettpackard": "HPQ", "3m": "MMM",
+    "generalmotors": "GM", "generalelectric": "GE", "amex": "AXP", "americanexpress": "AXP", "nvidia": "NVDA",
+    "amazon": "AMZN", "apple": "AAPL", "microsoft": "MSFT", "tesla": "TSLA", "netflix": "NFLX", "intel": "INTC",
+    "boeing": "BA", "nike": "NKE", "starbucks": "SBUX", "walmart": "WMT", "costco": "COST", "oracle": "ORCL",
+    "salesforce": "CRM", "adobe": "ADBE", "palantir": "PLTR", "coreweave": "CRWV", "ionq": "IONQ", "rigetti": "RGTI",
+    "alibaba": "BABA", "coupang": "CPNG", "uber": "UBER", "airbnb": "ABNB", "paypal": "PYPL", "pfizer": "PFE",
+    "moderna": "MRNA", "amgen": "AMGN", "vertex": "VRTX", "broadcom": "AVGO", "micron": "MU", "qualcomm": "QCOM",
+    "supermicro": "SMCI", "sandisk": "SNDK", "toyota": "TM", "sony": "SONY", "asml": "ASML", "circle": "CRCL",
+    "robinhood": "HOOD", "coinbase": "COIN", "rocketlab": "RKLB", "spotify": "SPOT", "shopify": "SHOP",
+}
+
+
 def find_kr(w):
-    """국내 상장사 찾기: 종목코드 6자리 또는 한글 회사 이름"""
+    """국내 상장사 찾기: 종목코드 6자리, 한글 회사 이름, 영어 회사 이름"""
     if not (dart_key() or TEST_DIR):
         return None, []
     fail = st.session_state.get("_kr_fail")
@@ -1655,53 +1693,146 @@ def find_kr(w):
     if re.fullmatch(r"\d{6}", key):
         hit = kr[kr["code"] == key]
         return (hit.iloc[0], []) if len(hit) else (None, [])
-    nm = kr["name"].str.replace(" ", "", regex=False)
-    hit = kr[nm.str.lower() == key.lower()]
+    key = norm(w)
+    if not key:
+        return None, []
+    nm = kr["name"].map(norm)
+    eng = kr["eng"].map(norm) if "eng" in kr else pd.Series("", index=kr.index)
+    hit = kr[(nm == key) | (eng == key)]
     if len(hit):
         return hit.iloc[0], []
-    cand = kr[nm.str.startswith(key)]
+    cand = kr[nm.str.startswith(key) | (eng.str.startswith(key) if len(key) >= 3 else False)]
     if not len(cand) and len(key) >= 2:
-        cand = kr[nm.str.contains(key, regex=False)]
+        cand = kr[nm.str.contains(key, regex=False) | (eng.str.contains(key, regex=False) if len(key) >= 4 else False)]
     if len(cand):
         cand = cand.assign(_l=cand["name"].str.len()).sort_values("_l")
         return cand.iloc[0], cand.iloc[1:4]["name"].tolist()
     return None, []
 
 
+def _kr_close(w, n=4):
+    """오타 같은 한국 회사 이름 후보 (자동으로 고르지 않고 보여만 줘요)"""
+    try:
+        kr = kr_table() if (dart_key() or TEST_DIR) and not st.session_state.get("_kr_fail") else None
+    except Exception:
+        kr = None
+    if kr is None or not len(kr):
+        return []
+    names = kr["name"].tolist()
+    return difflib.get_close_matches(w.replace(" ", ""), [x.replace(" ", "") for x in names], n=n, cutoff=0.6)
+
+
+@st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
+def _yahoo_search_raw(q):
+    r = requests.get("https://query2.finance.yahoo.com/v1/finance/search",
+                     params={"q": q, "quotesCount": 8, "newsCount": 0, "listsCount": 0}, headers=WEB_HEADERS, timeout=6)
+    r.raise_for_status()  # 실패는 저장하지 않아요 (다음에 다시 시도)
+    return [{"symbol": x["symbol"].upper(), "name": x.get("longname") or x.get("shortname") or "",
+             "type": x.get("quoteType", "")} for x in r.json().get("quotes", []) if x.get("symbol")]
+
+
+def yahoo_search(q):
+    """Yahoo 검색창과 같은 검색 (별명·줄임말·영어 이름에 강해요). 안 되면 빈 목록."""
+    if TEST_DIR:
+        p = _test_file("yahoo_search.json")
+        return json.load(open(p, encoding="utf-8")).get(norm(q), []) if p else []
+    try:
+        return _yahoo_search_raw(q.strip())
+    except Exception:
+        return []
+
+
+def _us_row(sym):
+    hit = tickers[tickers["ticker"] == sym]
+    return hit.iloc[0] if len(hit) else None
+
+
+def _us_cands(df, skip=None, n=3):
+    return [{"pick": t, "label": f"{t} · {nm[:24]}"} for t, nm in zip(df["ticker"], df["name"]) if t != skip][:n]
+
+
+def find_us(w):
+    """미국 회사 찾기 → (행 또는 None, 다른 후보, 어떻게 찾았는지)"""
+    sym = re.sub(r"^([A-Z]{1,5})[ ./]+([A-Z])$", r"\1-\2", w.strip().upper())  # BRK.B · BRK B → BRK-B
+    row = _us_row(sym.replace(" ", ""))
+    if row is not None:
+        return row, [], "ticker"
+    key = norm(w)
+    if not key:
+        return None, [], None
+    alias = EN_NAMES.get(key) or KO_LOOK.get(key)
+    if alias and _us_row(alias) is not None:
+        return _us_row(alias), [], "alias"
+    core, full = tickers["core"], tickers["n"]
+    steps = [core == key, full == key, core.str.startswith(key) if len(key) >= 2 else None,
+             full.str.contains(key, regex=False) if len(key) >= 3 else None]
+    words = re.findall(r"[0-9a-z]+", w.lower())
+    if len(words) >= 2:  # 단어 여러 개: 순서가 달라도 모든 단어가 이름에 들어 있으면
+        low = tickers["name"].str.lower()
+        m = pd.Series(True, index=tickers.index)
+        for wd in words:
+            m &= low.str.contains(r"\b" + re.escape(wd), regex=True)
+        steps.append(m)
+    for m in steps:
+        if m is None:
+            continue
+        cand = tickers[m]
+        if len(cand):
+            return cand.iloc[0], _us_cands(cand, cand.iloc[0]["ticker"]), "name"
+    return None, [], None
+
+
 def find_company(word):
-    """티커를 정확히 넣으면 그 회사 하나만. 회사 이름(영어·한글)을 넣으면 가장 맞는 회사 하나만 골라요.
-    결과의 market: 'US'(미국) 또는 'KR'(한국)"""
+    """검색어 하나 → (찾은 회사 또는 None, 다른 후보들, 찾은 방법)
+    순서: 종목코드 → 티커 → 별명 목록 → 회사 이름(SEC·DART) → Yahoo 검색 → 비슷한 이름 후보(자동 선택 X)
+    후보는 {'pick': 검색창에 넣을 글자, 'label': 버튼 글자} 목록이에요."""
     w = word.strip()
     if re.fullmatch(r"\d{6}", w.replace(" ", "")):
         row, others = find_kr(w)
-        return (dict(row, market="KR") if row is not None else None), others
+        return (dict(row, market="KR") if row is not None else None), [{"pick": o, "label": o} for o in others], "code"
+    key = norm(w)
     if has_hangul(w):
-        key = w.replace(" ", "")
-        if key in KO_NAMES:  # 미국 회사 한글 이름이 정확히 맞으면 미국 회사
-            hit = tickers[tickers["ticker"] == KO_NAMES[key]]
-            if len(hit):
-                return dict(hit.iloc[0], market="US"), []
+        if key in KO_LOOK and _us_row(KO_LOOK[key]) is not None:  # 미국 회사 한글 이름이 정확히 맞으면 미국 회사
+            return dict(_us_row(KO_LOOK[key]), market="US"), [], "alias"
         row, others = find_kr(w)  # 그다음 한국 회사
         if row is not None:
-            return dict(row, market="KR"), others
-        cands = [k for k in KO_NAMES if k.startswith(key)] or [k for k in KO_NAMES if key in k] \
-            or ([k for k in KO_NAMES if k in key] if len(key) >= 3 else [])
+            return dict(row, market="KR"), [{"pick": o, "label": o} for o in others], "name"
+        cands = [k for k in KO_LOOK if k.startswith(key)] or [k for k in KO_LOOK if key in k] \
+            or ([k for k in KO_LOOK if k in key] if len(key) >= 3 else [])
         for k in cands:
-            hit = tickers[tickers["ticker"] == KO_NAMES[k]]
-            if len(hit):
-                others = list(dict.fromkeys(KO_NAMES[x] for x in cands if KO_NAMES[x] != KO_NAMES[k]))[:3]
-                return dict(hit.iloc[0], market="US"), others
-        return None, []
-    hit = tickers[tickers["ticker"] == w.upper().replace(" ", "")]
-    if len(hit):
-        return dict(hit.iloc[0], market="US"), []
-    low = tickers["name"].str.lower()
-    cand = tickers[low.str.startswith(w.lower())]
-    if not len(cand):
-        cand = tickers[low.str.contains(w.lower(), regex=False)]
-    if len(cand):
-        return dict(cand.iloc[0], market="US"), cand.iloc[1:4]["ticker"].tolist()
-    return None, []
+            r = _us_row(KO_LOOK[k])
+            if r is not None:
+                rest = list(dict.fromkeys(KO_LOOK[x] for x in cands if KO_LOOK[x] != KO_LOOK[k]))[:3]
+                return dict(r, market="US"), [{"pick": t, "label": t} for t in rest], "name"
+        # 못 찾음 → 비슷한 이름 후보만 보여줘요
+        close = difflib.get_close_matches(key, list(KO_LOOK), n=3, cutoff=0.6)
+        sug = [{"pick": KO_LOOK[k], "label": f"{k} ({KO_LOOK[k]})"} for k in close]
+        sug += [{"pick": n_, "label": n_} for n_ in _kr_close(w)]
+        return None, sug[:4], None
+    row, cands, how = find_us(w)
+    if row is not None:
+        return dict(row, market="US"), cands, how
+    # Yahoo 검색 (SpaceX처럼 공식 이름과 부르는 이름이 다를 때)
+    ys = yahoo_search(w)
+    for y in ys:
+        s = y["symbol"]
+        if re.fullmatch(r"\d{6}\.(KS|KQ)", s):
+            r, _ = find_kr(s[:6])
+            if r is not None:
+                return dict(r, market="KR"), [], "yahoo"
+        r = _us_row(s.replace(".", "-"))
+        if r is not None:
+            rest = [{"pick": z["symbol"], "label": f"{z['symbol']} · {z['name'][:24]}"} for z in ys
+                    if z is not y and _us_row(z["symbol"].replace(".", "-")) is not None][:3]
+            return dict(r, market="US"), rest, "yahoo"
+    row, others = find_kr(w) if len(key) >= 3 else (None, [])  # 한국 회사 영어 이름 (예: samsung electronics)
+    if row is not None:
+        return dict(row, market="KR"), [{"pick": o, "label": o} for o in others], "name"
+    # 오타일 수도 있어요 → 비슷한 이름 후보만
+    close = difflib.get_close_matches(key, tickers["core"].tolist(), n=4, cutoff=0.75) if len(key) >= 3 else []
+    sug = _us_cands(tickers[tickers["core"].isin(close)], n=4)
+    nf = [{"pick": "", "label": "", "info": f"{y['symbol']} ({y['name'][:30]}, {y['type'] or '종류 모름'})"} for y in ys[:2]]
+    return None, sug + nf, None
 
 
 # 직전에 검색한 회사 기억하기: 주소(URL) 끝에 ?q=검색어 를 붙여 두면, 다른 사이트에 갔다가 돌아와도 그대로예요.
@@ -1717,33 +1848,58 @@ if q_raw.strip():
         st.query_params["q"] = q_raw.strip()
 elif "q" in st.query_params:
     del st.query_params["q"]
-picked, notes = [], []
-for word in [w for w in q_raw.replace("，", ",").split(",") if w.strip()][:3]:
-    row, others = find_company(word)
+def _swap_word(i, new):
+    """후보 버튼을 누르면 검색창의 i번째 검색어를 그 회사로 바꿔요"""
+    ws = [x.strip() for x in st.session_state.get("tick_in", "").replace("，", ",").split(",") if x.strip()]
+    if i < len(ws):
+        ws[i] = new
+    st.session_state["tick_in"] = ", ".join(ws)
+
+
+picked, notes = [], []  # notes: (글자, 검색어 번호, 후보 버튼들)
+for wi, word in enumerate([w for w in q_raw.replace("，", ",").split(",") if w.strip()][:3]):
+    row, cands, how = find_company(word)
+    btns = [c for c in cands if c.get("pick")]
     if row is None:
-        if (has_hangul(word) or re.fullmatch(r"\d{6}", word.strip())) and not (dart_key() or TEST_DIR):
-            notes.append(f"'{word.strip()}': 한국 회사를 찾으려면 DART 인증키가 필요해요 (Streamlit 설정 → Secrets).")
+        wd = word.strip()
+        info = [c["info"] for c in cands if c.get("info")]
+        if (has_hangul(word) or re.fullmatch(r"\d{6}", wd)) and not (dart_key() or TEST_DIR):
+            msg = (f"'{wd}': 한국 회사를 찾으려면 DART 인증키가 필요해요 (Streamlit 설정 → Secrets). "
+                   "미국 회사라면 영어 이름이나 티커(예: spacex, SPCX)로 넣어 보세요.")
+        elif info:
+            msg = (f"'{wd}': Yahoo에서는 {', '.join(info)}로 나오지만, 미국 공시(SEC)나 한국 공시(DART)에 "
+                   "재무 자료가 있는 회사가 아니에요. (ETF·펀드, 해외에만 상장된 회사, 아직 상장 전인 회사일 수 있어요)")
         else:
-            notes.append(f"'{word.strip()}'에 맞는 회사를 못 찾았어요. 미국 주식은 티커(예: NVDA), "
-                         "한국 주식은 회사 이름(예: 삼성전자)이나 종목코드 6자리(예: 005930)로 넣어 주세요.")
-    else:
-        label = row["ticker"] if row["market"] == "US" else row["name"]
-        if label not in [p.get("label") for p in picked]:
-            row["label"] = label
-            picked.append(row)
-            if row["market"] == "KR":
-                if row["name"].replace(" ", "") != word.strip().replace(" ", ""):
-                    notes.append(f"'{word.strip()}' → **{row['name']}** ({row['code']}, 한국)로 찾았어요."
-                                 + (f" 다른 회사라면 정확한 이름으로: {', '.join(others)}" if others else ""))
-            elif row["ticker"] != word.strip().upper():
-                notes.append(f"'{word.strip()}' → **{row['ticker']}** ({row['name']})로 찾았어요."
-                             + (f" 다른 회사라면 티커로 넣어 주세요: {', '.join(others)}" if others else ""))
+            msg = (f"'{wd}'에 맞는 회사를 못 찾았어요. 미국 주식은 티커(예: NVDA)나 영어 이름(예: nvidia), "
+                   "한국 주식은 회사 이름(예: 삼성전자)이나 종목코드 6자리(예: 005930)로 넣어 주세요.")
+        if btns:
+            msg += " 혹시 아래 회사인가요? 누르면 바로 바꿔요."
+        notes.append((msg, wi, btns))
+        continue
+    label = row["ticker"] if row["market"] == "US" else row["name"]
+    if label in [p.get("label") for p in picked]:
+        continue
+    row["label"] = label
+    picked.append(row)
+    src = " (Yahoo 검색으로 찾음)" if how == "yahoo" else ""
+    if row["market"] == "KR":
+        if row["name"].replace(" ", "") != word.strip().replace(" ", ""):
+            notes.append((f"'{word.strip()}' → **{row['name']}** ({row['code']}, 한국)로 찾았어요{src}."
+                          + (" 다른 회사라면 아래에서 고르세요." if btns else ""), wi, btns))
+    elif row["ticker"] != word.strip().upper():
+        notes.append((f"'{word.strip()}' → **{row['ticker']}** ({row['name']})로 찾았어요{src}."
+                      + (" 다른 회사라면 아래에서 고르세요." if btns else ""), wi, btns))
 if st.session_state.get("_kr_fail") and any(has_hangul(w) or re.fullmatch(r"\s*\d{6}\s*", w)
                                             for w in q_raw.split(",") if w.strip()):
-    notes.append("⚠️ 지금 한국 회사 목록(DART)을 받아오지 못해서 한국 회사는 찾을 수 없어요. 미국 회사는 영어 티커(예: AMGN)로 넣으면 바로 찾아요. "
-                 f"10분 뒤 다시 시도해요. (이유: {st.session_state['_kr_fail'][1]})")
-for n in notes:
+    notes.append(("⚠️ 지금 한국 회사 목록(DART)을 받아오지 못해서 한국 회사는 찾을 수 없어요. 미국 회사는 영어 티커(예: AMGN)로 넣으면 바로 찾아요. "
+                  f"10분 뒤 다시 시도해요. (이유: {st.session_state['_kr_fail'][1]})", None, []))
+for ni, (n, wi, btns) in enumerate(notes):
     st.caption(n)
+    if btns:
+        bc = st.columns(len(btns))
+        for bj, (col, b) in enumerate(zip(bc, btns)):
+            col.button(b["label"], key=f"cand_{ni}_{bj}", on_click=_swap_word, args=(wi, b["pick"]),
+                       use_container_width=True)
 
 try:
     _rate, _src, _when = usd_krw(kst_today().isoformat())
@@ -1910,6 +2066,17 @@ for r in picked:
     if not c["ok"]:
         st.warning(f"**{label}**: {c['msg']}")
         continue
+    _nq = len(c["q"]) if isinstance(c.get("q"), pd.DataFrame) else 0
+    _na = len(c["a"]) if isinstance(c.get("a"), pd.DataFrame) else 0
+    _where = "DART(한국 공시)" if kr else "SEC(미국 공시)"
+    if _nq == 0 and _na == 0 and c.get("bs_date") is None:
+        st.warning(f"**{label}** ({c['name']}): 아직 {_where}에 실적 숫자가 올라오지 않았어요. "
+                   "막 상장한 회사는 첫 분기 보고서가 나온 뒤부터 볼 수 있어요. 보통 상장 후 1~3달 걸려요.")
+        continue
+    if _na == 0 and _nq < 4:
+        st.info(f"🆕 **{label}** ({c['name']}): 최근에 상장해서 {_where}에 올라온 실적이 아직 적어요 "
+                f"(분기 {_nq}개). 최근 12개월 합계와 PER·성장률 같은 일부 숫자는 비어 있을 수 있어요. "
+                "분기 보고서가 쌓이면 자동으로 채워져요.")
     try:
         hist, c["hist_src"] = price_history_kr(str(r["code"])) if kr else price_history(str(r["ticker"]))
     except Exception:
