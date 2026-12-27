@@ -2863,6 +2863,6 @@ if section == "회사·체크":
         h += "</div></div>"
         col.markdown(h, unsafe_allow_html=True)
 
-st.markdown("<div class='muted' style='margin-top:2rem'>⚠️ 공부용 프로그램이에요. 투자 결정은 본인 판단으로 해 주세요. "
+st.markdown("<div class='muted' style='margin-top:2rem'>⚠️ 공부용 프로그램이에요. 투자 권유나 투자 자문이 아니며, 특정 종목을 사거나 팔라고 추천하지 않아요. 투자 결정과 그 결과는 본인 책임이에요. "
             "SEC·DART 자료를 자동으로 읽기 때문에 일부 숫자가 비거나 조금 다를 수 있어요. "
             "한국 회사 숫자를 달러로 볼 땐 오늘 환율로 바꾼 값이에요.</div>", unsafe_allow_html=True)
