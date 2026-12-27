@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     paths: ['android/**', '.github/workflows/build-aab.yml']
+permissions: { contents: write }
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,3 +22,10 @@ jobs:
           path: |
             android/app/build/outputs/bundle/release/*.aab
             android/app/build/outputs/apk/release/*.apk
+      - name: Save to draft release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        working-directory: .
+        run: |
+          gh release delete unsigned-latest --yes 2>/dev/null || true
+          gh release create unsigned-latest --draft --title "unsigned build ${{ github.sha }}" --notes "Unsigned build, sign before use" \
+            android/app/build/outputs/bundle/release/*.aab android/app/build/outputs/apk/release/*.apk
