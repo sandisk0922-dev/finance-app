@@ -24,46 +24,92 @@ OLD_APP = "https://jb-finance.streamlit.app/"
 esc = html.escape
 ok = E.ok
 
+DARK = st.context.theme.type == "dark"
+INK = ("#74cfaa", "#08281d", "#1c3a2f", "#131614", "#f0f3f0", "#abb4ad", "#212622", "#333a35", "#ff9a94", "#f0b45c") if DARK else \
+      ("#0b5f45", "#ffffff", "#e3f0ea", "#ffffff", "#181c19", "#59615b", "#f1f4f1", "#dde2dd", "#c2302b", "#9a5b00")
+st.markdown("<style>:root { " + " ".join(f"--{k}: {v};" for k, v in zip(
+    ("main", "on", "tint", "bg", "ink", "sub", "soft", "line", "bad", "wait"), INK)) + " --good: var(--main); }</style>", unsafe_allow_html=True)
 st.markdown("""
 <style>
-@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable.min.css');
-html, body, .stMarkdown, button, input, textarea, label { font-family: 'Pretendard Variable', Pretendard, 'Malgun Gothic', sans-serif; }
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap');
+html, body, .stApp :not([data-testid="stIconMaterial"]) { font-family: 'IBM Plex Sans KR', 'Malgun Gothic', sans-serif; }
 [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stHeader"], footer { display: none !important; }
-.block-container { padding: .6rem 1.1rem 7rem !important; max-width: 640px; }
+.block-container { padding: 1rem 1.25rem 7rem !important; max-width: 640px; }
 .stMarkdown p, .stMarkdown li { word-break: keep-all; }
-:root { --good: #1f9d63; --bad: #dc4b50; --wait: #c77700; --main: #3b74e8; --line: rgba(128,128,128,.24); }
-.good { color: var(--good); } .bad { color: var(--bad); } .wait { color: var(--wait); } .dim { opacity: .68; }
-.stMarkdown p.big { font-size: 1.62rem; line-height: 1.3; font-weight: 750; letter-spacing: -.02em; word-break: keep-all; margin: 0; }
-.co { font-size: .92rem; opacity: .72; margin-bottom: .3rem; }
-.h { font-size: 1.2rem; font-weight: 700; margin: 1.1rem 0 .15rem; letter-spacing: -.01em; }
-.stMarkdown p.p { font-size: .92rem; line-height: 1.55; opacity: .8; word-break: keep-all; margin: .1rem 0 .4rem; }
-.rows { margin: .7rem 0 .4rem; border-top: 1px solid var(--line); }
-.row { display: flex; justify-content: space-between; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: .96rem; }
-.row .r { font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
-details.it { border-bottom: 1px solid var(--line); padding: 11px 0; }
+.good { color: var(--good); } .bad { color: var(--bad); } .wait { color: var(--wait); } .dim { color: var(--sub); }
+.stMarkdown p.big { font-size: 1.72rem; line-height: 1.35; font-weight: 700; letter-spacing: -.03em; margin: 0; }
+.co { font-size: 1rem; color: var(--sub); }
+.h { font-size: 1.15rem; font-weight: 700; margin: 1.2rem 0 .15rem; letter-spacing: -.01em; }
+.stMarkdown p.p { font-size: 1rem; line-height: 1.55; color: var(--sub); margin: .2rem 0 .4rem; }
+.stMarkdown p.p.wait { color: var(--wait); }
+.stMarkdown p.p.good { color: var(--good); font-weight: 600; }
+.stMarkdown p.won { font-size: 1.05rem; font-weight: 500; margin: 0 0 .6rem; }
+.price { font-size: 3rem; font-weight: 700; letter-spacing: -.04em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.price.m { font-size: 2.5rem; }
+.rows { margin: .5rem 0; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 14px; min-height: 50px; font-size: 1.05rem; font-weight: 500; }
+.row .r { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.row small { display: block; font-size: .875rem; font-weight: 400; color: var(--sub); }
+.cut { height: 1px; background: var(--line); margin: .7rem 0; }
+.box { background: var(--tint); border-radius: 6px; padding: 14px 16px; margin: .6rem 0; }
+.box b { display: block; font-size: 1.05rem; font-weight: 700; } .box span { font-size: .95rem; }
+.score { display: flex; gap: 4px; margin: 1rem 0 .6rem; }
+.score i { flex: 1; height: 12px; border-radius: 2px; background: var(--line); } .score i.on { background: var(--main); }
+details.it { padding: 9px 0; }
 details.it summary { list-style: none; cursor: pointer; }
 details.it summary::-webkit-details-marker { display: none; }
-.it .top { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-weight: 650; }
-.it .val { font-size: 1.12rem; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 1px; }
-.it .why { font-size: .88rem; line-height: 1.5; opacity: .8; word-break: keep-all; margin-top: 2px; }
-.it .more { font-size: .88rem; line-height: 1.6; background: rgba(128,128,128,.11); border-radius: 10px; padding: 10px 12px; margin-top: 8px; word-break: keep-all; }
-.it .hint { font-size: .78rem; opacity: .62; } details.it[open] .hint { display: none; }
-.seg { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
-.seg i { width: 18px; height: 9px; border-radius: 3px; background: rgba(128,128,128,.28); display: inline-block; }
-.seg i.on { background: var(--main); } .seg b { margin-left: 5px; font-variant-numeric: tabular-nums; }
-.price { font-size: 2.3rem; font-weight: 780; letter-spacing: -.03em; line-height: 1.15; font-variant-numeric: tabular-nums; }
-.st-key-nav { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 999; padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
-  background: #fff; border-top: 1px solid var(--line); width: 100% !important; }
-.st-key-nav > div { max-width: 640px; margin: 0 auto; }
-.st-key-nav button, .st-key-steps button { padding-left: 2px; padding-right: 2px; min-height: 44px; }
+.it .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 1.05rem; font-weight: 500; }
+.it .top > b { font-weight: 700; white-space: nowrap; }
+.it small { display: block; font-size: .9rem; font-weight: 400; color: var(--sub); }
+.it .more { font-size: 1rem; line-height: 1.55; background: var(--soft); border-radius: 6px; padding: 13px 16px; margin-top: 8px; word-break: keep-all; }
+.bar { height: 8px; border-radius: 4px; background: var(--line); margin-top: 7px; } .bar i { display: block; height: 8px; border-radius: 4px; background: var(--main); }
+.gauge { position: relative; height: 96px; margin-top: .6rem; }
+.gauge * { position: absolute; }
+.gauge .all, .gauge .buy { left: 0; top: 40px; height: 12px; border-radius: 6px; } .gauge .all { right: 0; background: var(--line); } .gauge .buy { background: var(--main); }
+.gauge .pin { top: 35px; width: 22px; height: 22px; box-sizing: border-box; border-radius: 50%; border: 6px solid var(--ink); background: var(--bg); transform: translateX(-50%); }
+.gauge .now { top: 6px; transform: translateX(-50%); white-space: nowrap; font-size: .95rem; font-weight: 600; }
+.gauge .zone { left: 0; top: 62px; font-size: .95rem; font-weight: 600; color: var(--main); }
+.stApp button[kind="primary"], .stApp button[kind="primaryFormSubmit"] { min-height: 56px; border-radius: 6px; background: var(--main); border-color: var(--main); color: var(--on) !important; }
+.stApp button[kind="primary"] p, .stApp button[kind="primaryFormSubmit"] p { font-size: 1.1rem; font-weight: 700; color: var(--on); }
+.stApp button[kind="secondary"] { min-height: 46px; }
+.stApp input { min-height: 48px; font-size: 1.05rem !important; }
+/* 아래쪽 메뉴 */
+.st-key-nav { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 999; padding: 4px 8px calc(8px + env(safe-area-inset-bottom));
+  background: var(--bg); border-top: 1px solid var(--line); width: 100% !important; gap: 0 !important; flex-wrap: nowrap !important; justify-content: center; }
+.st-key-nav > div { flex: 1 1 0 !important; min-width: 0 !important; max-width: 128px; width: auto !important; }
+.st-key-nav button { width: 100%; min-height: 56px; padding: 0 !important; border: 0; color: var(--sub) !important; background: none !important; }
+.st-key-nav button > div, .st-key-nav button > div > span { flex-direction: column; gap: 2px; align-items: center; }
+.st-key-nav button p { font-size: .81rem; font-weight: 500; white-space: nowrap; }
+.st-key-nav button [data-testid="stIconMaterial"] { font-size: 1.5rem; margin: 0; }
+/* 통째로 눌리는 칸: 글 위에 투명한 버튼을 덮어요 */
+[class*="st-key-tap_"] { position: relative; gap: 0 !important; }
+[class*="st-key-tap_"] > .stElementContainer:has(.stButton) { position: absolute !important; inset: 0; width: 100% !important; height: 100% !important; z-index: 2; }
+[class*="st-key-tap_"] [data-testid="stMarkdownContainer"] { margin-bottom: 0 !important; }
+[class*="st-key-tap_"] .stButton, [class*="st-key-tap_"] .stButton > div, [class*="st-key-tap_"] .stTooltipIcon { width: 100% !important; height: 100% !important; }
+[class*="st-key-tap_"] .stButton button { width: 100%; height: 100%; min-height: 0; background: none !important; border-color: transparent !important; }
+[class*="st-key-tap_"] .stButton button p { opacity: 0; }
+[class*="st-key-tap_"] .stButton button:focus-visible { outline: 3px solid var(--main); outline-offset: -3px; }
+/* 네 칸 시작 화면 */
+.st-key-home { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 !important; margin: .4rem -1.25rem 0; width: calc(100% + 2.5rem) !important; max-width: none !important; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.st-key-home > div { width: auto !important; min-width: 0; }
+.st-key-home [class*="st-key-tap_"], .st-key-home .stMarkdown, .st-key-home .stElementContainer { height: 100%; }
+.tile { box-sizing: border-box; height: max(268px, calc((100dvh - 176px) / 2)); padding: 18px 16px 16px; display: flex; flex-direction: column; color: var(--ink); overflow: hidden; }
+.tile.a { background: var(--main); color: var(--on); } .tile.c { border-right: 1px solid var(--line); } .tile.c, .tile.d { border-top: 1px solid var(--line); }
+.tile .t { font-size: 1rem; font-weight: 600; } .tile .q { font-size: min(1.6rem, 6.3vw); line-height: 1.35; font-weight: 700; letter-spacing: -.03em; margin-top: 16px; word-break: keep-all; }
+.tile .n { font-size: 1.8rem; line-height: 1.3; font-weight: 700; letter-spacing: -.03em; margin-top: 16px; font-variant-numeric: tabular-nums; }
+.tile .s { font-size: .92rem; line-height: 1.45; opacity: .82; word-break: keep-all; } .tile .e { margin-top: auto; }
+.tile .li { display: flex; justify-content: space-between; gap: 8px; font-size: .94rem; line-height: 1.9; white-space: nowrap; } .tile .li b { font-weight: 600; }
+.tile .li span { overflow: hidden; text-overflow: ellipsis; } .tile.a .e { border-top: 1px solid var(--on); padding-top: 10px; }
+.tile svg, .fx svg { display: block; width: 100%; overflow: visible; }
+/* 다섯 단계 */
+.step { display: flex; align-items: center; gap: 14px; min-height: 44px; font-size: 1.05rem; font-weight: 500; }
+.step i { flex: none; width: 30px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-style: normal; font-size: .95rem; font-weight: 700; background: var(--soft); color: var(--sub); }
+.step span { flex: 1; } .step b { font-weight: 600; text-align: right; }
+.step.done i { background: var(--tint); color: var(--main); } .step.now i { background: var(--main); color: var(--on); } .step.now { font-weight: 700; } .step.later { color: var(--sub); }
 .stElementContainer:has(> .stMarkdown style) { display: none; }
 .st-key-store { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden; opacity: 0; }
 </style>
 """, unsafe_allow_html=True)
-
-
-if st.context.theme.type == "dark":
-    st.markdown("<style>.st-key-nav { background: #0e1117 !important; }</style>", unsafe_allow_html=True)
 
 
 def put(s):
@@ -80,6 +126,42 @@ def pc(v, plus=False):
 
 def today():
     return D.kst_today().isoformat()
+
+
+def rate():
+    """오늘 1달러 = 몇 원. 못 받으면 None (화면에서 원화 줄만 빼요). 실패하면 2분 동안은 다시 시도하지 않아요."""
+    if time.time() - st.session_state.get("fx_fail", 0) < 120:
+        return None
+    try:
+        return D.usd_krw(today())[0]
+    except Exception:
+        st.session_state["fx_fail"] = time.time()
+        return None
+
+
+def won(v):
+    """달러 → '약 37만 7,000원'. 환율을 모르면 빈 글"""
+    k = rate() if ok(v) else None
+    if not k:
+        return ""
+    w = v * k
+    if w >= 1e8:
+        return f"약 {w / 1e8:,.1f}억 원"
+    if w >= 1e6:
+        return f"약 {round(w / 1e4):,}만 원"
+    w = round(w / 100) * 100 if w >= 1e4 else round(w)
+    man, rest = divmod(int(w), 10000)
+    return "약 " + (f"{man}만 " if man else "") + (f"{rest:,}원" if rest or not man else "원")
+
+
+KO_OF = {}
+for _k, _v in D.KO_NAMES.items():
+    KO_OF.setdefault(_v, _k)
+
+
+def nm(t, name=""):
+    """티커 → 부르는 이름 (한글 이름이 없으면 티커)"""
+    return KO_OF.get(t) or name or t
 
 
 # ─────────────────────────────────────────────
@@ -195,13 +277,19 @@ def tone(state):
 
 def show_item(name, it):
     s = it["state"]
-    if ok(s) and s is not True:
-        mark = f"<span class='seg'>{''.join('<i class=on></i>' if i < s else '<i></i>' for i in range(it['max']))}<b class='{tone(s)}'>{s}점</b></span>"
-    else:
-        mark = f"<span class='{tone(s)}'>{'확인 필요' if s == '확인' else s}</span>"
-    put(f"<details class='it'><summary><div class='top'><span>{name}</span>{mark}</div><div class='val'>{esc(it['value'])}</div>"
-        f"<div class='why'>{esc(it['why'])}</div><div class='hint'>눌러서 쉬운 설명 보기</div></summary>"
-        f"<div class='more'>{esc(TERMS[name])}</div></details>")
+    mark = f"{s}점" if ok(s) and s is not True else "확인 필요" if s == "확인" else s
+    need = s in ("확인", "탈락", 0)  # 문제가 있을 때는 이유를 접지 않고 바로 보여줘요
+    why = esc(it["why"])
+    put(f"<details class='it'><summary><div class='top'><span>{name}<small>{esc(it['value'])}</small></span><b class='{tone(s)}'>{mark}</b></div>"
+        + (f"<small>{why}</small>" if need else "") + "</summary>"
+        + f"<div class='more'>{'' if need else why + '<br><br>'}{esc(TERMS[name])}</div></details>")
+
+
+def tap(key, body, label, fn, *args):
+    """통째로 눌리는 칸. label은 화면을 읽어 주는 기능용 이름이에요."""
+    with st.container(key=f"tap_{key}"):
+        put(body)
+        st.button(label, key=f"b_{key}", on_click=fn, args=args, width="stretch")
 
 
 def rows_html(pairs):
@@ -281,13 +369,24 @@ def judge(t, c):
 def get_prices(t, market="US"):
     """주가 받기. 실패하면 2분 동안은 다시 시도하지 않아서, 버튼을 누를 때마다 느려지는 걸 막아요."""
     bad = st.session_state.setdefault("price_fail", {})
-    if time.time() - bad.get((t, market), 0) < 120:
-        raise RuntimeError("조금 전에 실패했어요")
+    at, why = bad.get((t, market), (0, ""))
+    if time.time() - at < 120:
+        raise D.PriceError(why)
     try:
         return D.prices(t, market)
-    except Exception:
-        bad[(t, market)] = time.time()
-        raise
+    except Exception as e:
+        # PriceError의 글만 화면에 보여도 되는 이유예요
+        why = str(e) if isinstance(e, D.PriceError) else NO_PRICE
+        bad[(t, market)] = (time.time(), why)
+        raise D.PriceError(why) from None
+
+
+NO_PRICE = "주가를 받아오지 못했어요."
+
+
+def price_why(t, market="US"):
+    """방금 주가를 못 받은 이유"""
+    return st.session_state.get("price_fail", {}).get((t, market), (0, NO_PRICE))[1]
 
 
 def closes_fn(s):
@@ -349,8 +448,10 @@ def price_now(t, market="US"):
         s, _, _ = get_prices(t, market)
         p = float(s.iloc[-1])
         return (p / D.usd_krw(today())[0] if market == "KR" else p), None
+    except D.PriceError as e:
+        return None, str(e)
     except Exception:
-        return None, "주가를 받아오지 못했어요"
+        return None, "환율을 받아오지 못했어요."
 
 
 def my_account():
@@ -372,29 +473,162 @@ def iv_of(t):
     return (B["list"].get(t) or {}).get("iv") or next((h.get("iv") for h in B["hold"] if h["ticker"] == t), None)
 
 
+HOME, COMP, LIST, ACC, LOG, FX = "홈", "회사 보기", "구매 목록", "내 계좌", "기록", "환율"
+NAV = [(HOME, "grid_view"), (COMP, "search"), (LIST, "list"), (ACC, "account_balance_wallet"), (LOG, "edit")]
+
+
 def go(page, t=None):
-    hold("page", page)
+    st.session_state["now_page"] = page
+    st.session_state["now_step"] = None
     if t:
         hold("q", t)
 
 
+def to_step(i):
+    st.session_state["now_step"] = i
+
+
 # ─── 아래쪽 메뉴 ───
-PAGES = ["회사 보기", "구매 목록", "내 계좌", "기록"]
-with st.container(key="nav"):
-    page = remember("segmented_control", "메뉴", "page", PAGES[0], options=PAGES, label_visibility="collapsed", width="stretch") or PAGES[0]
+page = st.session_state.setdefault("now_page", COMP if st.query_params.get("q") else HOME)
+with st.container(key="nav", horizontal=True):
+    for _i, (_p, _icon) in enumerate(NAV):
+        st.button(_p, key=f"nav_{_i}", icon=f":material/{_icon}:", type="tertiary", on_click=go, args=(_p,), width="stretch")
+_on = next((i for i, (p, _) in enumerate(NAV) if p == page), 0)
+put(f"<style>.st-key-nav_{_on} button, .st-key-nav_{_on} button p {{ color: var(--ink) !important; font-weight: 700 !important; }}</style>")
+
+
+def back(label, fn, *args):
+    st.button(label, key="back", icon=":material/arrow_back_ios_new:", type="tertiary", on_click=fn, args=args)
+
+
+# ═════════════════════════════════════════════
+# 시작 화면 (네 칸)
+# ═════════════════════════════════════════════
+def spark(s, h):
+    """작은 선 그래프"""
+    lo, hi = min(s), max(s)
+    xy = [(4 + i * 152 / (len(s) - 1), h - 6 - (v - lo) / ((hi - lo) or 1) * (h - 12)) for i, v in enumerate(s)]
+    d = " ".join(f"{'M' if i == 0 else 'L'}{x:.1f} {y:.1f}" for i, (x, y) in enumerate(xy))
+    return (f"<svg viewBox='0 0 160 {h}' role='img' aria-label='최근 한 달 환율 흐름'><path d='{d}' fill='none' stroke='var(--main)' stroke-width='2' "
+            f"stroke-linejoin='round' stroke-linecap='round'/><circle cx='{xy[-1][0]:.1f}' cy='{xy[-1][1]:.1f}' r='3' fill='var(--main)'/></svg>")
+
+
+def fx_month():
+    try:
+        return D.usd_krw_month(today())
+    except Exception:
+        return []
+
+
+def fx_change(k, m):
+    """직전 거래일과 비교한 글. 두 자료가 안 맞으면(출처가 다르면) 말하지 않아요."""
+    if not k or len(m) < 2 or abs(m[-1][1] / k - 1) > 0.002:
+        return ""
+    d = m[-1][1] - m[-2][1]
+    return "직전 거래일과 같아요" if abs(d) < 0.005 else f"직전 거래일보다 {abs(d):,.2f}원 {'올랐어요' if d > 0 else '내렸어요'}"
+
+
+def tile_list():
+    if not B["list"]:
+        return "아직<br>비어 있어요", "살 가격을 기록한 회사가 여기 모여요"
+    xs = []
+    for t, r in B["list"].items():
+        p, _ = price_now(t)
+        xs.append((p / r["buy"] - 1 if ok(p) else 9e9, t, r, p))
+    xs.sort(key=lambda x: x[0])
+    n = sum(1 for x in xs if x[0] <= 0)
+    if all(not ok(x[3]) for x in xs):
+        head = "주가를<br>못 받았어요"
+    else:
+        head = f"{n}곳이<br>살 가격이에요" if n else f"{len(xs)}곳을<br>기다려요"
+    return head, "".join(f"<div class='li'><span>{esc(nm(t, r['name']))}</span><b>{'모름' if not ok(p) else '살 가격' if g <= 0 else pc(1 - r['buy'] / p) + ' 남음'}</b></div>"
+                         for g, t, r, p in xs[:3])
+
+
+def tile_account():
+    hs, cash, p = my_account()
+    if p["ok"]:
+        c = p["cash"]
+        say = "목표 15~25% 안이에요" if .15 <= c <= .25 else "목표 15%보다 적어요" if c < .15 else "목표 25%보다 많아요"
+        return (f"${p['total']:,.0f}", won(p["total"]), f"<div class='li'><span>현금</span><b>{pc(c)}</b></div><div class='bar'><i style='width:{min(100, c * 100):.0f}%'></i></div>"
+                f"<div class='s' style='margin-top:8px'>{say}</div>")
+    if p["missing"]:
+        return "모름", "", f"<div class='s'>{esc(', '.join(p['missing']))}의 값을 못 받았어요</div>"
+    return "$0", "", "<div class='s'>현금과 갖고 있는 주식을 넣어 주세요</div>"
+
+
+def page_home():
+    d = D.kst_today()
+    put(f"<p class='big' style='font-size:1.35rem'>{d.month}월 {d.day}일 {'월화수목금토일'[d.weekday()]}요일</p>")
+    last = B.get("last") if isinstance(B.get("last"), dict) else None
+    with st.spinner("오늘 값을 받는 중이에요."):
+        k, m = rate(), fx_month()
+        l_head, l_rows = tile_list()
+        total, total_won, a_rows = tile_account()
+    with st.container(key="home"):
+        tap("comp", "<div class='tile a'><div class='t'>회사 보기</div><div class='q'>어떤 회사를<br>볼까요?</div>"
+            + (f"<div class='e'><div class='s'>최근에 본 회사</div><div class='t'>{esc(nm(str(last.get('t')), str(last.get('name'))))}</div></div>" if last else
+               "<div class='e s'>다섯 가지 원칙으로 하나씩 확인해요</div>") + "</div>", "회사 보기", go, COMP)
+        tap("list", f"<div class='tile b'><div class='t'>구매 목록</div><div class='q'>{l_head}</div><div class='e s'>{l_rows}</div></div>", "구매 목록", go, LIST)
+        tap("acc", f"<div class='tile c'><div class='t'>내 계좌</div><div class='n'>{total}</div><div class='s'>{total_won}</div><div class='e'>{a_rows}</div></div>",
+            "내 계좌", go, ACC)
+        tap("fx", f"<div class='tile d'><div class='t'>환율</div><div class='n'>{f'{k:,.2f}원' if k else '모름'}</div><div class='s'>{'1달러 기준' if k else '환율을 못 받았어요'}</div><div class='e'>"
+            + (spark([v for _, v in m], 44) if len(m) > 1 else "") + f"<div class='s' style='margin-top:6px'>{fx_change(k, m)}</div></div></div>", "환율", go, FX)
+
+
+# ═════════════════════════════════════════════
+# 환율
+# ═════════════════════════════════════════════
+def page_fx():
+    back("홈", go, HOME)
+    with st.spinner("환율을 받는 중이에요."):
+        k, m = rate(), fx_month()
+    if not k:
+        st.warning("환율을 받아오지 못했어요. 잠시 뒤 다시 열어 주세요.")
+        return
+    _, src, day = D.usd_krw(today())
+    put(f"<div class='co'>1달러</div><div class='price m'>{k:,.2f}원</div><p class='p'>{fx_change(k, m)}</p>")
+    if len(m) > 1:
+        put(f"<div class='fx'>{spark([v for _, v in m], 56)}</div><div class='row dim' style='font-size:.9rem;min-height:30px'><span>{m[0][0]}</span><span>{m[-1][0]}</span></div>")
+    put("<div class='h'>바꿔 보기</div>")
+    ss = st.session_state
+    ss.setdefault("fx_usd", 100.0)
+
+    def from_usd(v):
+        ss["fx_usd"] = float(v or 0)
+        renew("fxk")
+
+    def from_krw(v):
+        ss["fx_usd"] = float(v or 0) / k
+        renew("fxu")
+    widget("number_input", "달러", "fxu", round(ss["fx_usd"], 2), from_usd, min_value=0.0, step=10.0, format="%.2f")
+    widget("number_input", "원", "fxk", float(round(ss["fx_usd"] * k)), from_krw, min_value=0.0, step=10000.0, format="%.0f")
+    put(f"<p class='p'>살 가격은 달러로 정하고, 원은 참고로만 보여요. 은행에서 바꿀 때는 수수료 때문에 조금 달라요. 출처: {esc(src)} {esc(day)}</p>")
 
 
 # ═════════════════════════════════════════════
 # 회사 보기
 # ═════════════════════════════════════════════
 def page_company():
-    q = (remember("text_input", "회사 검색", "q", st.query_params.get("q", ""), label_visibility="collapsed",
-              placeholder="회사 이름이나 티커 (예: 비자, V)") or "").strip()
+    step = st.session_state.setdefault("now_step", None)
+    q = str(st.session_state.get("now_q", st.query_params.get("q", "")) or "").strip()
     if not q:
-        put("<p class='big'>어떤 회사를 볼까요?</p><p class='p'>미국 상장 회사 하나를 넣으면 다섯 가지 원칙을 차례로 확인해요. "
-            "주가는 매수 가격을 먼저 정한 다음에 보여 드려요.</p>")
-        rows_html([("1. 아는 회사인가", "거르기", ""), ("2. 좋은 회사인가", "10점 시험", ""), ("3. 싸게 사는가", "매수 가격", ""),
-                   ("4. 얼마나 담나", "비중", ""), ("5. 언제 파나", "매도 신호", "")])
+        put("<p class='big' style='margin:1.6rem 0 .8rem'>어떤 회사를 볼까요?</p>")
+    if step is None or not q:
+        q = (remember("text_input", "회사 검색", "q", st.query_params.get("q", ""), label_visibility="collapsed",
+                      placeholder="회사 이름이나 티커 (예: 비자, V)") or "").strip()
+    if not q:
+        if "q" in st.query_params:
+            del st.query_params["q"]
+        seen = [t for t in reversed(list(B["ans"])) if t][:4]
+        if seen:
+            put("<div class='h' style='margin-top:1.8rem'>전에 본 회사</div>")
+            for t in seen:
+                r = B["list"].get(t)
+                tap(f"seen_{t}", f"<div class='row' style='min-height:62px'><span>{esc(nm(t))}<small>{esc(t)}</small></span>"
+                    f"<span class='r good'>{'살 가격 ' + usd(r['buy']) if r else '이어서 보기'}</span></div>", nm(t), go, COMP, t)
+        else:
+            put("<p class='p'>미국 상장 회사 하나를 넣으면 다섯 가지 원칙을 차례로 확인해요. 주가는 살 가격을 먼저 정한 다음에 보여 드려요.</p>")
         return
     st.query_params["q"] = q
     try:
@@ -415,7 +649,7 @@ def page_company():
     if cands and D.norm(q) != D.norm(t):
         cols = st.columns(len(cands))
         for i, (col, x) in enumerate(zip(cols, cands)):
-            col.button(x["label"], key=f"c{i}", on_click=go, args=(PAGES[0], x["pick"]), width="stretch")
+            col.button(x["label"], key=f"c{i}", on_click=go, args=(COMP, x["pick"]), width="stretch")
     try:
         with st.spinner(f"{t}의 10년 치 공시를 읽는 중이에요."):
             c = D.load_us(int(row["cik"]), t, str(row["name"]))
@@ -427,6 +661,12 @@ def page_company():
         return
     B["ans"].setdefault(t, {})
     a = B["ans"][t]
+    B["last"] = {"t": t, "name": c["name"]}
+    if st.session_state.get("step_for") != t:
+        st.session_state["step_for"] = t
+        if step is not None:
+            st.session_state["now_step"] = step = None
+            st.rerun()
     g1, g1_left, listed = gate1(t, c)
     j = judge(t, c)
     v2 = j["v"]
@@ -455,14 +695,24 @@ def page_company():
     elif not val["ok"]:
         head, sub = "좋은 회사지만 가격을 못 정했어요", val["why"]
     elif not rec:
-        head, sub = f"좋은 회사예요. {v2['total']}점", "주가를 보기 전에 매수 가격부터 기록해요."
+        head, sub = "좋은 회사예요.\n이제 살 가격을 정해요", f"10점 만점에 {v2['total']}점이에요."
     elif not ok(now):
-        head, sub = f"좋은 회사예요. {v2['total']}점", "지금 주가를 받아오지 못했어요."
+        head, sub = "좋은 회사예요", price_why(t)
     elif now <= rec["buy"]:
-        head, sub = "사도 되는 가격이에요", f"지금 {usd(now)}, 기록한 매수 가격은 {usd(rec['buy'])}예요."
+        head, sub = "사도 되는 가격이에요", f"지금 {usd(now)}, 기록한 살 가격은 {usd(rec['buy'])}예요."
     else:
-        head, sub = "좋은 회사지만 아직 비싸요", f"지금 {usd(now)}, 매수 가격까지 {pc(1 - rec['buy'] / now)} 더 내려와야 해요."
-    put(f"<div class='co'>{esc(t)} · {esc(c['name'])}</div><p class='big {'bad' if out else ''}'>{esc(head)}</p><p class='p'>{esc(sub)}</p>")
+        head, sub = "좋은 회사지만\n아직 비싸요", f"{pc(1 - rec['buy'] / now)} 더 내려오면 살 수 있어요."
+    if step is not None:
+        back(nm(t, c["name"]), to_step, None)
+        [lambda: step1(t, c, listed), lambda: step2(t, c, j), lambda: step3(t, c, j, val, rec, now, ready, out, t_src, t_day, p_src),
+         lambda: step4(t, rec, now), lambda: step5(t, held, now, rec)][step]()
+        if (step == 0 and g1 == "통과") or (step == 1 and ready):
+            put("<div style='height:.6rem'></div>")
+            st.button(("다음: 시험 결과 보기", "다음: 살 가격 정하기")[step], key="next", type="primary", width="stretch", on_click=to_step, args=(step + 1,))
+        return
+    put(f"<div class='co' style='margin-top:.4rem'>{esc(nm(t))} · {esc(c['name'])}</div><p class='big {'bad' if out else ''}'>{esc(head).replace(chr(10), '<br>')}</p><p class='p'>{esc(sub)}</p>")
+    if rec and not out and ok(now):
+        gauge(now, rec["buy"])
     if rec and out:
         st.warning("구매 목록에 있던 회사인데 이제 기준을 벗어났어요. 예외 없이 목록에서 빼는 게 원칙이에요.")
         if st.button("구매 목록에서 빼기", type="primary"):
@@ -470,29 +720,38 @@ def page_company():
             st.rerun()
     s2 = {"합격": f"{v2['total']}점 합격", "탈락": "탈락", "확인": f"{v2['total']}점 + 확인 {len(v2['waits'])}개"}[v2["state"]]
     sig = E.sell_signal(now, iv_of(t), held["shares"], held.get("broken")) if held else None
-    rows_html([("1. 아는 회사인가", "답할 것 " + str(len(g1_left)) + "개" if g1 == "확인" else g1, tone(g1)),
-               ("2. 좋은 회사인가", s2, tone(v2["state"])),
-               ("3. 싸게 사는가", ("매수 가격 " + usd(rec["buy"])) if rec else ("기록할 차례" if ready else "앞 단계 먼저" if not out else "해당 없음"), ""),
-               ("4. 얼마나 담나", f"{held['shares']:g}주 보유" if held else "보유 없음", ""),
-               ("5. 언제 파나", sig[0] or "판단 못 함" if sig else "보유 없음", "bad" if sig and "팔기" in str(sig[0]) else "")])
-
-    STEPS = ["1 문", "2 시험", "3 가격", "4 비중", "5 매도"]
-    if st.session_state.get("step_for") != t:
-        st.session_state["step_for"] = t
-        hold("step", STEPS[0] if g1 != "통과" and v2["state"] != "탈락" else STEPS[1] if v2["state"] != "합격" else STEPS[2])
-    with st.container(key="steps"):
-        step = remember("segmented_control", "단계", "step", STEPS[0], options=STEPS, label_visibility="collapsed", width="stretch") or STEPS[0]
-    if step == STEPS[0]:
-        step1(t, c, listed)
-    elif step == STEPS[1]:
-        step2(t, c, j)
-    elif step == STEPS[2]:
-        step3(t, c, j, val, rec, now, ready, out, t_src, t_day, p_src)
-    elif step == STEPS[3]:
-        step4(t, rec, now)
-    else:
-        step5(t, held, now, rec)
+    steps = [("아는 회사인가", f"답할 것 {len(g1_left)}개" if g1 == "확인" else g1, g1 == "통과"),
+             ("좋은 회사인가", s2, v2["state"] == "합격"),
+             ("싸게 사는가", ("살 가격 " + usd(rec["buy"])) if rec else ("할 차례" if ready else "앞 단계 먼저" if not out else "해당 없음"), bool(rec)),
+             ("얼마나 담나", f"{held['shares']:g}주 보유" if held else "보유 없음", bool(held)),
+             ("언제 파나", (sig[0] or "판단 못 함") if sig else "보유 없음", bool(sig and sig[0] == "들고 있기"))]
+    # 지금 할 단계: 앞에서부터 아직 안 끝난 첫 단계 (탈락했으면 탈락한 단계)
+    cur = next((i for i, x in enumerate(steps[:4]) if not x[2]), 4)
+    if out:
+        cur = next((i for i, x in enumerate(steps[:2]) if x[1] == "탈락"), cur)
+    waiting = bool(rec) and not held and not out and (not ok(now) or now > rec["buy"])  # 아직 비싸면 사는 단계로 이끌지 않아요
+    if waiting and cur == 3:
+        cur = 2
+    put("<div style='height:.6rem'></div>")
+    for i, (name, say, done) in enumerate(steps):
+        bad = say == "탈락" or "팔기" in say
+        cls = "done" if done else "now" if i == cur and not waiting else "later"
+        tap(f"step{i}", f"<div class='step {cls}'><i>{'✓' if done else i + 1}</i><span>{name}</span>"
+            f"<b class='{'bad' if bad else 'good' if done or i == cur else ''}'>{say}</b></div>", f"{i + 1}. {name}", to_step, i)
+    say = ["두 가지 질문에 답하기", "시험 결과 보기", "살 가격 다시 보기" if rec else "살 가격 정하기", "몇 주 담을지 보기", "언제 팔지 보기"][cur]
+    if out:
+        say = "탈락한 이유 보기"
+    put("<div style='height:.6rem'></div>")
+    st.button(say, key="cta", type="primary", width="stretch", on_click=to_step, args=(cur,))
     st.link_button("분기 실적·뉴스는 지금 쓰는 앱에서 보기", f"{OLD_APP}?q={t}", width="stretch")
+
+
+def gauge(now, buy):
+    """살 가격과 지금 주가를 한 줄에 놓아요 (왼쪽 끝은 0달러가 아니에요)"""
+    lo, hi = min(buy, now) * .7, max(buy, now) * 1.08
+    x = lambda v: (v - lo) / (hi - lo) * 100  # noqa: E731
+    put(f"<div class='gauge'><div class='all'></div><div class='buy' style='width:{x(buy):.0f}%'></div><div class='pin' style='left:{x(now):.0f}%'></div>"
+        f"<div class='now' style='left:{min(84, max(16, x(now))):.0f}%'>지금 {usd(now)}</div><div class='zone'>사는 구간 {usd(buy)}까지</div></div>")
 
 
 def drop_list(t):
@@ -507,13 +766,15 @@ def yesno(label, t, k, yes, no, **kw):
 
 
 def step1(t, c, listed):
-    put("<div class='h'>아는 회사만 본다</div><p class='p'>숫자를 보기 전에 두 가지만 답해 주세요.</p>")
+    put("<p class='big'>아는 회사인가요?</p><p class='p'>숫자를 보기 전에 두 가지만 답해 주세요.</p>")
     if c["exchanges"]:
         rows_html([("상장한 곳", esc(", ".join(c["exchanges"])), "good" if listed else "bad"), ("업종", esc(c["industry"] or "모름"), "")])
     else:
         yesno("뉴욕증권거래소나 나스닥에 상장돼 있나요?", t, "listed", "네", "아니요")
     field("text_area", "이 회사는 무엇으로 돈을 버나요? 한두 문장으로 적어 보세요.", t, "sentence", default="", height=90,
           placeholder="적기 어렵다면 아직 살 회사가 아니에요.")
+    if 0 < len((B["ans"][t].get("sentence") or "").strip()) < 10:
+        put("<p class='p wait'>조금만 더 자세히 적어 주세요. 10글자부터 답으로 쳐요.</p>")
     if c["hint"]:
         st.info(c["hint"])
     yesno("앞으로의 이익을 어느 정도 예측할 수 있나요?", t, "predict", "예측할 수 있어요", "어려워요. 관찰만 할래요")
@@ -522,7 +783,9 @@ def step1(t, c, listed):
 
 def step2(t, c, j):
     v = j["v"]
-    put(f"<div class='h'>좋은 회사만 산다</div><p class='p'>지금까지 {v['total']}점이에요. 7점 이상이고 0점이 하나도 없어야 합격이에요.</p>")
+    say = {"합격": "7점 이상이고 0점이 없어서 합격이에요.", "탈락": "기준을 못 넘은 항목이 있어요.", "확인": "아직 확인할 항목이 있어요."}[v["state"]]
+    put(f"<p class='big'>10점 중 {v['total']}점</p><p class='p'>{say} 항목을 누르면 설명이 열려요.</p>"
+        f"<div class='score'>{''.join('<i class=on></i>' if n < v['total'] else '<i></i>' for n in range(10))}</div>")
     kinds = ["일반", "재고·설비", "은행", "손해보험"]
     field("selectbox", "회사 종류", t, "kind", default=c["kind"], options=kinds,
           help="재고·설비가 많은 소매·제조업은 그레이엄 기준을 먼저 봐요. 건강보험은 '일반'이에요.")
@@ -602,37 +865,42 @@ def year_table(c, j):
 
 
 def step3(t, c, j, v, rec, now, ready, out, t_src, t_day, p_src):
-    put("<div class='h'>정해 둔 가격 아래에서만 산다</div>")
+    if not (v["ok"] and not out):
+        put("<p class='big'>싸게 사는가요?</p>")
     if out:
-        put("<p class='p'>원칙 1이나 2에서 탈락한 회사라 매수 가격을 정하지 않아요. 계산은 아래에서 참고로만 볼 수 있어요.</p>")
+        put("<p class='p'>원칙 1이나 2에서 탈락한 회사라 살 가격을 정하지 않아요. 계산은 아래에서 참고로만 볼 수 있어요.</p>")
     elif not v["ok"]:
         st.warning(v["why"])
     elif not ready:
-        put("<p class='p'>아직 원칙 1과 2를 다 통과하지 않아서 매수 가격은 정하지 않았어요. 내재가치 계산만 먼저 보여 드려요.</p>")
+        put("<p class='p'>아직 원칙 1과 2를 다 통과하지 않아서 살 가격은 정하지 않았어요. 내재가치 계산만 먼저 보여 드려요.</p>")
     if v["ok"] and not out:
         big = v["buy"] if ready else v["iv"]
-        put(f"<div class='co'>{'매수 가격' if ready else '내재가치'} (1주)</div><div class='price'>{usd(big)}</div>")
+        put(f"<div class='co'>{esc(nm(t))} 1주, {'이 가격 아래에서만 사요' if ready else '계산한 내재가치예요'}</div><div class='price'>{usd(big)}</div><p class='won'>{won(big)}</p>")
         if ready:
-            put(f"<p class='p'>내재가치 {usd(v['iv'])}에서 안전마진 {v['mos'] * 100:.0f}%를 뺀 값이에요. "
-                f"1주씩 나눠 사고, 두 번째는 {usd(v['buy'] * .90)}~{usd(v['buy'] * .93)}까지 내려오면 사요.</p>")
+            put(f"<div class='rows'><div class='row'><span>회사의 제값<small>내재가치</small></span><span class='r'>{usd(v['iv'])}</span></div>"
+                f"<div class='row'><span>여유 {v['mos'] * 100:.0f}% 빼기<small>계산이 틀릴 때를 대비해요 (안전마진)</small></span><span class='r'>-{usd(v['iv'] - v['buy'])}</span></div><div class='cut'></div>"
+                f"<div class='row'><span>첫 번째 살 가격</span><span class='r good'>{usd(v['buy'])}</span></div>"
+                f"<div class='row'><span>두 번째 살 가격<small>1주씩 나눠 사요</small></span><span class='r'>{usd(v['buy'] * .90)}~{v['buy'] * .93:,.2f}</span></div></div>")
             changed = rec and abs(rec["iv"] / v["iv"] - 1) > 0.005
             if not rec or changed:
                 if changed:
                     st.info(f"{rec['date']}에 기록한 내재가치 {usd(rec['iv'])}와 지금 계산이 달라요. 이유를 확인하고 다시 기록하세요.")
-                if st.button("이 가격을 기록하고 주가 보기" if not rec else "지금 계산으로 다시 기록하기", type="primary", width="stretch"):
+                if not rec:
+                    put("<p class='p' style='text-align:center'>지금 주가는 기록한 다음에 보여요</p>")
+                if st.button("이 가격 기록하기" if not rec else "지금 계산으로 다시 기록하기", type="primary", width="stretch"):
                     B["list"][t] = {"name": c["name"], "date": today(), "score": j["v"]["total"], "iv": round(v["iv"], 2), "buy": round(v["buy"], 2)}
                     st.rerun()
             if rec:
                 if ok(now):
                     y = v["base"] / now
                     rows_html([("지금 주가", usd(now), "good" if now <= rec["buy"] else ""),
-                               ("기록한 매수 가격", usd(rec["buy"]), ""),
+                               ("기록한 살 가격", usd(rec["buy"]), ""),
                                ("오너이익 수익률", pc(y), "bad" if y < v["t10"] else "good"), ("국채 10년물", pc(v["t10"]), "")])
                     if y < v["t10"]:
                         st.caption("오너이익 수익률이 국채보다 낮아요. 성장을 많이 믿는 가격이라는 신호예요.")
                     st.caption(f"주가 출처: {p_src}")
                 else:
-                    st.warning("지금 주가를 받아오지 못했어요. 잠시 뒤 다시 열어 주세요.")
+                    st.warning(price_why(t))
     a = B["ans"][t]
     with st.expander("어떻게 계산했는지 보기", expanded=False):
         if v["ok"]:
@@ -676,18 +944,18 @@ def step3(t, c, j, v, rec, now, ready, out, t_src, t_day, p_src):
 
 
 def step4(t, rec, now):
-    put("<div class='h'>나눠 담고 총알을 남긴다</div>")
+    put("<p class='big'>얼마나 담을까요?</p>")
     if not rec:
-        put("<p class='p'>매수 가격을 먼저 기록하면, 몇 주까지 담을 수 있는지 계산해 드려요.</p>")
+        put("<p class='p'>살 가격을 먼저 기록하면, 몇 주까지 담을 수 있는지 계산해 드려요.</p>")
         return
     hs, cash, p = my_account()
     if not p["ok"]:
         put("<p class='p'>" + (f"{esc(', '.join(p['missing']))}의 값을 받아오지 못해 비중을 계산할 수 없어요." if p["missing"] else
                                "내 계좌에 현금과 보유 종목을 먼저 넣어 주세요.") + "</p>")
-        st.button("내 계좌로 가기", on_click=go, args=(PAGES[2],))
+        st.button("내 계좌로 가기", on_click=go, args=(ACC,))
         return
     if not ok(now):
-        st.warning("지금 주가를 받아오지 못했어요.")
+        st.warning(price_why(t))
         return
     mine = sum(h["shares"] * h["price"] for h in hs if h["ticker"] == t)
     if p["cash"] < 0.15:
@@ -696,9 +964,9 @@ def step4(t, rec, now):
         n, why = E.can_buy(now, mine, cash, p["total"])
     put(f"<div class='price'>{n}주</div><p class='p'>지금 가격으로 더 담을 수 있는 최대예요. {why}</p>")
     if now > rec["buy"]:
-        st.info("아직 매수 가격보다 비싸서 지금은 사지 않아요. 비중만 미리 본 거예요.")
+        st.info("아직 살 가격보다 비싸서 지금은 사지 않아요. 비중만 미리 본 거예요.")
     elif n:
-        st.success("매수 가격 아래예요. 한 번에 다 사지 말고 1주씩 2~3번 나눠 사요.")
+        st.success("살 가격 아래예요. 한 번에 다 사지 말고 1주씩 2~3번 나눠 사요.")
     group = next((g for g, m in D.PEER_GROUPS.items() if t in m), None)
     same = [h["ticker"] for h in B["hold"] if h["ticker"] != t and (h.get("group") == group if group else False)]
     if same:
@@ -707,7 +975,7 @@ def step4(t, rec, now):
 
 
 def step5(t, held, now, rec):
-    put("<div class='h'>이유가 깨질 때 판다</div>")
+    put("<p class='big'>언제 팔까요?</p>")
     iv = iv_of(t)
     if ok(iv):
         rows_html([("절반 팔기 (내재가치)", usd(iv), ""), ("나머지 팔기 (내재가치 +20%)", usd(iv * 1.2) + " 초과", "")])
@@ -715,7 +983,7 @@ def step5(t, held, now, rec):
         put("<p class='p'>아직 갖고 있지 않은 회사예요. 주가가 내렸다는 이유만으로는 팔지 않고, 산 이유나 해자가 깨지면 팔아요.</p>")
         return
     s, why = E.sell_signal(now, iv, held["shares"], held.get("broken"))
-    put(f"<p class='big'>{s or '판단 못 함'}</p><p class='p'>{why}</p>")
+    put(f"<div class='h'>{s or '판단 못 함'}</div><p class='p'>{why}</p>")
     sent = (B["ans"].get(t, {}).get("sentence") or "").strip()
     if sent:
         put(f"<p class='p'>내가 적은 회사 설명: {esc(sent)}</p>")
@@ -728,7 +996,7 @@ def step5(t, held, now, rec):
 # 구매 목록
 # ═════════════════════════════════════════════
 def page_list():
-    put("<p class='big'>구매 목록</p><p class='p'>원칙 1~3을 통과하고 매수 가격을 기록한 회사예요.</p>")
+    put("<p class='big'>구매 목록</p><p class='p'>살 가격을 기록하고 기다리는 회사예요.</p>")
     if not B["list"]:
         put("<p class='p'>아직 없어요. 회사 보기에서 한 곳씩 확인해 보세요.</p>")
         return
@@ -738,16 +1006,18 @@ def page_list():
             p, _ = price_now(t)
             xs.append((p / r["buy"] - 1 if ok(p) else 9e9, t, r, p))
     for gap, t, r, p in sorted(xs, key=lambda x: x[0]):
-        state = "주가 모름" if not ok(p) else "사도 되는 가격" if gap <= 0 else f"{pc(1 - r['buy'] / p)} 더 내려와야 해요"
+        state = "주가 모름" if not ok(p) else "살 가격이에요" if gap <= 0 else f"{pc(1 - r['buy'] / p)} 더 내려오면 살 수 있어요"
         old = (D.kst_today() - dt.date.fromisoformat(r["date"])).days
-        put(f"<div class='h'>{esc(t)} <span class='dim' style='font-size:.85rem;font-weight:500'>{esc(r['name'])}</span></div>")
-        rows_html([("상태", state, "good" if gap <= 0 else ""), ("지금 / 매수 가격", f"{usd(p)} / {usd(r['buy'])}", ""),
-                   ("점수 · 기록한 날", f"{r['score']}점 · {r['date']}", "wait" if old > 100 else "")])
+        put(f"<div class='h'>{esc(nm(t))} <span class='dim' style='font-size:.9rem;font-weight:400'>{esc(t)}</span></div>"
+            f"<p class='p {'good' if gap <= 0 else ''}'>{state}</p>")
+        if ok(p):
+            gauge(p, r["buy"])
+        rows_html([("살 가격", f"{usd(r['buy'])}", ""), ("점수 · 기록한 날", f"{r['score']}점 · {r['date']}", "wait" if old > 100 else "")])
         if old > 100:
             st.caption("기록한 지 100일이 넘었어요. 새 분기 실적으로 다시 계산해 보세요.")
-        c1, c2 = st.columns(2)
-        c1.button("다시 보기", key=f"o_{t}", on_click=go, args=(PAGES[0], t), width="stretch")
-        c2.button("목록에서 빼기", key=f"d_{t}", on_click=drop_list, args=(t,), width="stretch")
+        with st.container(horizontal=True):
+            st.button("다시 보기", key=f"o_{t}", on_click=go, args=(COMP, t), width="stretch")
+            st.button("목록에서 빼기", key=f"d_{t}", on_click=drop_list, args=(t,), width="stretch")
 
 
 # ═════════════════════════════════════════════
@@ -758,27 +1028,40 @@ def group_of(t):
 
 
 def page_account():
-    put("<p class='big'>내 계좌</p>")
     hs, cash, p = my_account()
+    sigs = {h["ticker"]: (None, "한국 주식의 매도 기준은 한국판 문서를 따라요.") if h["market"] == "KR" else
+            E.sell_signal(h["price"], iv_of(h["ticker"]), h["shares"], h.get("broken")) for h in hs}
     if p["ok"]:
-        put(f"<div class='co'>모두 합쳐서</div><div class='price'>${p['total']:,.0f}</div>")
-        band = "good" if .15 <= p["cash"] <= .25 else "wait"
-        rows_html([("현금 (목표 15~25%)", pc(p["cash"]), band), ("한국 주식 (30% 이하)", pc(p["kr"]), "good" if p["kr"] <= .3 else "bad")])
+        put(f"<div class='co' style='margin-top:.6rem'>내 계좌</div><div class='price m'>${p['total']:,.0f}</div><p class='won'>{won(p['total'])}</p>")
+    else:
+        put("<p class='big'>내 계좌</p>")
+        put("<p class='p'>현금과 갖고 있는 주식을 넣으면 비중을 계산해요. 이 기록은 이 폰에만 저장돼요.</p>" if not p["missing"] else "")
+        if p["missing"]:
+            st.warning(f"{', '.join(p['missing'])}의 값을 받아오지 못해서 비중을 계산하지 못했어요.")
+    sell = [nm(h["ticker"], h["name"]) for h in hs if "팔기" in str(sigs[h["ticker"]][0])]
+    blind = [nm(h["ticker"], h["name"]) for h in hs if sigs[h["ticker"]][0] is None]
+    if sell:
+        put(f"<div class='box'><b class='bad'>팔 때가 된 주식이 {len(sell)}곳 있어요</b><span>{esc(', '.join(sell))}</span></div>")
+    elif hs:
+        rest = f"가격 기준이 없어서 판단하지 못한 주식: {', '.join(blind)}" if blind else "모두 들고 있으면 돼요."
+        put(f"<div class='box'><b>{'판단한 주식 중에는 팔 것이 없어요' if blind else '오늘은 팔 주식이 없어요'}</b><span>{esc(rest)}</span></div>"
+            if len(blind) < len(hs) else f"<div class='box'><b>아직 팔 때를 판단하지 못해요</b><span>{esc(rest)}</span></div>")
+    if p["ok"]:
         for x in p["alerts"]:
             st.warning(x)
-    elif p["missing"]:
-        st.warning(f"{', '.join(p['missing'])}의 값을 받아오지 못해서 비중을 계산하지 못했어요.")
-    else:
-        put("<p class='p'>현금과 갖고 있는 주식을 넣으면 비중을 계산해요. 이 기록은 이 폰에만 저장돼요.</p>")
-    for h in hs:
-        s, why = E.sell_signal(h["price"], iv_of(h["ticker"]), h["shares"], h.get("broken"))
-        if h["market"] == "KR":
-            s, why = None, "한국 주식의 매도 기준은 한국판 문서를 따라요."
-        put(f"<div class='h'>{esc(h['name'] or h['ticker'])}</div>")
-        rows_html([("주 수 · 비중", f"{h['shares']:g}주 · {pc(p['w'][h['ticker']]) if p['ok'] else '모름'}", ""),
-                   ("산 가격 → 지금", f"{usd(h['cost'])} → {usd(h['price'])}", ""), ("신호", s or "가격 기준 없음", "bad" if s and "팔기" in s else "")])
-        st.caption(why)
-    put("<div class='h'>현금</div>")
+        full = max([.25, p["cash"], *p["w"].values()])
+        bar = lambda w, c="": f"<div class='bar'><i style='width:{w / full * 100:.0f}%;{c}'></i></div>"  # noqa: E731
+        put(f"<div style='margin:14px 0 6px'><div class='row' style='min-height:0'><span>현금 <small style='display:inline'>목표 15~25%</small></span>"
+            f"<span class='r {'' if .15 <= p['cash'] <= .25 else 'wait'}'>{pc(p['cash'])}</span></div>{bar(p['cash'], 'background:var(--sub)')}</div>")
+    for h in sorted(hs, key=lambda h: -(p["w"][h["ticker"]] if p["ok"] else 0)):
+        s, why = sigs[h["ticker"]]
+        w = p["w"][h["ticker"]] if p["ok"] else None
+        put(f"<details class='it'><summary><div class='row' style='min-height:0'><span>{esc(nm(h['ticker'], h['name']))}</span>"
+            f"<span class='r'>{pc(w)} <small style='display:inline'>{usd(h['shares'] * h['price']) if ok(h['price']) else ''}</small></span></div>{bar(w) if ok(w) else ''}</summary>"
+            f"<div class='more'>{h['shares']:g}주 · 산 가격 {usd(h['cost'])} · 지금 {usd(h['price'])}<br><b class='{'bad' if s and '팔기' in s else ''}'>{s or '가격 기준 없음'}</b> {esc(why)}</div></details>")
+    if p["ok"] and p["kr"] > 0:
+        rows_html([("한국 주식 (30% 이하)", pc(p["kr"]), "" if p["kr"] <= .3 else "bad")])
+    put("<div class='h'>현금 고치기</div>")
     c1, c2 = st.columns(2)
     for col, k, lab, step in ((c1, "cash_usd", "달러", 100.0), (c2, "cash_krw", "원", 10000.0)):
         with col:
@@ -788,13 +1071,13 @@ def page_account():
         with st.form("hold", clear_on_submit=True):
             mk = st.radio("시장", ["미국", "한국"], horizontal=True)
             code = st.text_input("미국은 티커, 한국은 종목코드 6자리")
-            nm = st.text_input("이름 (비워도 돼요)")
+            called = st.text_input("이름 (비워도 돼요)")
             c1, c2 = st.columns(2)
             n = c1.number_input("주 수 (0이면 지우기)", min_value=0.0, step=1.0)
             cost = c2.number_input("산 가격 (1주, 미국은 달러·한국은 원)", min_value=0.0, step=1.0)
             grp = st.text_input("비슷한 회사끼리 묶을 이름 (비우면 자동)", placeholder="예: 카드·결제")
             if st.form_submit_button("저장", type="primary"):
-                save_hold("KR" if mk == "한국" else "US", code, nm, n, cost, grp)
+                save_hold("KR" if mk == "한국" else "US", code, called, n, cost, grp)
 
 
 def save_hold(market, code, name, n, cost, grp):
@@ -839,7 +1122,7 @@ def trade(side, t, n, price, why):
         if not rec:
             flags.append("구매 목록에 없는 회사")
         elif price > rec["buy"]:
-            flags.append("매수 가격보다 비싸게 삼")
+            flags.append("살 가격보다 비싸게 삼")
         if h:
             h["cost"] = (h["cost"] * h["shares"] + price * n) / (h["shares"] + n)
             h["shares"] += n
@@ -917,5 +1200,5 @@ def page_log():
                 st.rerun()
 
 
-{PAGES[0]: page_company, PAGES[1]: page_list, PAGES[2]: page_account, PAGES[3]: page_log}[page]()
+{HOME: page_home, COMP: page_company, LIST: page_list, ACC: page_account, LOG: page_log, FX: page_fx}[page]()
 finish()

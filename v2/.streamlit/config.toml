@@ -1,6 +1,15 @@
 # 새 판(v2)에만 쓰는 색이에요. 지금 앱에는 영향이 없어요. 폰의 밝은/어두운 모드를 따라가요.
+[theme]
+baseRadius = "6px"
+
 [theme.light]
-primaryColor = "#3b74e8"
+primaryColor = "#0b5f45"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f1f4f1"
+textColor = "#181c19"
 
 [theme.dark]
-primaryColor = "#6f9bff"
+primaryColor = "#74cfaa"
+backgroundColor = "#131614"
+secondaryBackgroundColor = "#212622"
+textColor = "#f0f3f0"

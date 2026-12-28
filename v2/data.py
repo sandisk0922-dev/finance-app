@@ -204,6 +204,26 @@ def usd_krw(day=None):
         return float(s.iloc[-1]), "Yahoo", f"{s.index[-1]:%Y-%m-%d}"
     raise RuntimeError("환율을 받아오지 못했어요")
 
+
+@st.cache_data(ttl=60 * 60 * 3, show_spinner=False)
+def usd_krw_month(day=None):
+    """최근 한 달 환율 [('12-01', 1450.2), …] (유럽중앙은행 → 안 되면 Yahoo). 모두 실패하면 오류를 내서 저장되지 않게 해요."""
+    if TEST_DIR:
+        return [(f"12-{i:02d}", 1380.0 + i) for i in range(1, 21)]
+    start = (kst_today() - dt.timedelta(days=31)).isoformat()
+    try:
+        r = requests.get(f"https://api.frankfurter.app/{start}..", params={"from": "USD", "to": "KRW"}, timeout=10)
+        if r.status_code == 200:
+            v = sorted((k, float(x["KRW"])) for k, x in r.json()["rates"].items())
+            if len(v) > 1:
+                return [(k[5:], x) for k, x in v]
+    except Exception:
+        pass
+    s, _ = _yahoo_chart("KRW=X", "1mo")
+    if s is not None and len(s) > 1:
+        return [(f"{k:%m-%d}", float(x)) for k, x in s.items()]
+    raise RuntimeError("환율 흐름을 받아오지 못했어요")
+
 PEER_GROUPS = {
     "반도체": ["NVDA", "AMD", "INTC", "AVGO", "QCOM", "MU", "TXN", "ADI", "MRVL", "ARM", "NXPI", "ON"],
     "반도체 장비": ["AMAT", "LRCX", "KLAC", "ASML", "TER", "ENTG"],
