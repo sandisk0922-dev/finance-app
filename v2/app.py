@@ -11,6 +11,7 @@ import datetime as dt
 import html
 import json
 import os
+import time
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -140,16 +141,39 @@ elif not st.session_state.get("can_save"):
     st.warning("이 브라우저에는 기록을 저장할 수 없어요. 창을 닫으면 사라지니 '기록' 화면에서 백업해 두세요.")
 
 
-def _keep(t, k):
-    B["ans"].setdefault(t, {})[k] = st.session_state[f"{t}|{k}"]
+def widget(kind, label, key, now, save, **kw):
+    """입력 칸. 진짜 값은 우리가 따로 갖고(now), 바뀔 때만 save(값)로 받아요.
+    session_state로 값을 밀어 넣으면, 불러오는 중에 다른 칸을 눌렀을 때 빈칸으로 덮이는 일이 있어서 처음 값으로만 넘겨요."""
+    full = f"{key}#{st.session_state.get('ver_' + key, 0)}"
+    if kind == "selectbox":
+        kw["index"] = kw["options"].index(now) if now in kw["options"] else 0
+    else:
+        kw["default" if kind in ("pills", "segmented_control") else "value"] = now
+    return getattr(st, kind)(label, key=full, on_change=lambda: save(st.session_state[full]), **kw)
+
+
+def renew(key):
+    """칸의 값을 프로그램이 바꿨을 때: 새 칸으로 다시 그리게 해요"""
+    st.session_state["ver_" + key] = st.session_state.get("ver_" + key, 0) + 1
+
+
+def remember(kind, label, key, first, **kw):
+    """화면 상태(검색어·메뉴·단계)를 기억하는 칸"""
+    st.session_state.setdefault("now_" + key, first)
+    widget(kind, label, key, st.session_state["now_" + key], lambda v: st.session_state.update({"now_" + key: v}), **kw)
+    return st.session_state["now_" + key]
+
+
+def hold(key, v):
+    if st.session_state.get("now_" + key) != v:
+        st.session_state["now_" + key] = v
+        renew(key)
 
 
 def field(kind, label, t, k, default=None, **kw):
     """답을 적는 칸. 바뀌면 바로 내 기록에 들어가요."""
-    key = f"{t}|{k}"
-    if key not in st.session_state:
-        st.session_state[key] = B["ans"].get(t, {}).get(k, default)
-    return getattr(st, kind)(label, key=key, on_change=_keep, args=(t, k), **kw)
+    return widget(kind, label, f"{t}|{k}", B["ans"].get(t, {}).get(k, default),
+                  lambda v: B["ans"].setdefault(t, {}).update({k: v}), **kw)
 
 
 # ─────────────────────────────────────────────
@@ -254,6 +278,18 @@ def judge(t, c):
             "inflated": cash["inflated"]}
 
 
+def get_prices(t, market="US"):
+    """주가 받기. 실패하면 2분 동안은 다시 시도하지 않아서, 버튼을 누를 때마다 느려지는 걸 막아요."""
+    bad = st.session_state.setdefault("price_fail", {})
+    if time.time() - bad.get((t, market), 0) < 120:
+        raise RuntimeError("조금 전에 실패했어요")
+    try:
+        return D.prices(t, market)
+    except Exception:
+        bad[(t, market)] = time.time()
+        raise
+
+
 def closes_fn(s):
     def f(d):
         w = s[(s.index.date <= d) & (s.index.date >= d - dt.timedelta(days=10))] if s is not None and len(s) else []
@@ -292,6 +328,8 @@ def price_out(t, c, j, hist, splits, t10):
                 all(mono.values()), margins, rev_ps)
     if a.get("cyc") and margins is None:
         v = {"ok": False, "why": "경기 민감주 방식에 쓸 10년 이익률 자료가 부족해요."}
+    if not ok(shares) and not a.get("oe_m"):
+        v = {"ok": False, "why": "이 회사는 희석 주식 수를 한 숫자로 공시하지 않아요. 원칙 3의 '숫자 직접 고치기'에 보고서의 희석 주식 수를 넣어 주세요."}
     return dict(v, oe=base, oe_now=oe, avg3=avg3, hot=hot, gr=gr, g=g, shares=shares, mono=mono, t10=t10)
 
 
@@ -308,7 +346,7 @@ def peer_margin(sym):
 def price_now(t, market="US"):
     """(달러 가격, 오류 글). 한국 주식은 오늘 환율로 바꿔요"""
     try:
-        s, _, _ = D.prices(t, market)
+        s, _, _ = get_prices(t, market)
         p = float(s.iloc[-1])
         return (p / D.usd_krw(today())[0] if market == "KR" else p), None
     except Exception:
@@ -335,26 +373,23 @@ def iv_of(t):
 
 
 def go(page, t=None):
-    st.session_state["page"] = page
+    hold("page", page)
     if t:
-        st.session_state["q"] = t
+        hold("q", t)
 
 
 # ─── 아래쪽 메뉴 ───
 PAGES = ["회사 보기", "구매 목록", "내 계좌", "기록"]
-st.session_state.setdefault("page", PAGES[0])
 with st.container(key="nav"):
-    st.segmented_control("메뉴", PAGES, key="page", label_visibility="collapsed", width="stretch")
-page = st.session_state["page"] or PAGES[0]
+    page = remember("segmented_control", "메뉴", "page", PAGES[0], options=PAGES, label_visibility="collapsed", width="stretch") or PAGES[0]
 
 
 # ═════════════════════════════════════════════
 # 회사 보기
 # ═════════════════════════════════════════════
 def page_company():
-    if "q" not in st.session_state:
-        st.session_state["q"] = st.query_params.get("q", "")
-    q = st.text_input("회사 검색", key="q", label_visibility="collapsed", placeholder="회사 이름이나 티커 (예: 비자, V)").strip()
+    q = (remember("text_input", "회사 검색", "q", st.query_params.get("q", ""), label_visibility="collapsed",
+              placeholder="회사 이름이나 티커 (예: 비자, V)") or "").strip()
     if not q:
         put("<p class='big'>어떤 회사를 볼까요?</p><p class='p'>미국 상장 회사 하나를 넣으면 다섯 가지 원칙을 차례로 확인해요. "
             "주가는 매수 가격을 먼저 정한 다음에 보여 드려요.</p>")
@@ -400,7 +435,7 @@ def page_company():
     except Exception:
         t10, t_src, t_day = (a.get("t10_m") or 4.84) / 100, "직접 입력" if a.get("t10_m") else "원칙 문서의 12월 18일 값", ""
     try:
-        hist, splits, p_src = D.prices(t)
+        hist, splits, p_src = get_prices(t)
     except Exception:
         hist, splits, p_src = None, [], None
     val = price_out(t, c, j, hist, splits, t10)
@@ -444,10 +479,9 @@ def page_company():
     STEPS = ["1 문", "2 시험", "3 가격", "4 비중", "5 매도"]
     if st.session_state.get("step_for") != t:
         st.session_state["step_for"] = t
-        st.session_state["step"] = STEPS[0] if g1 != "통과" and v2["state"] != "탈락" else STEPS[1] if v2["state"] != "합격" else STEPS[2]
+        hold("step", STEPS[0] if g1 != "통과" and v2["state"] != "탈락" else STEPS[1] if v2["state"] != "합격" else STEPS[2])
     with st.container(key="steps"):
-        st.segmented_control("단계", STEPS, key="step", label_visibility="collapsed", width="stretch")
-    step = st.session_state["step"] or STEPS[0]
+        step = remember("segmented_control", "단계", "step", STEPS[0], options=STEPS, label_visibility="collapsed", width="stretch") or STEPS[0]
     if step == STEPS[0]:
         step1(t, c, listed)
     elif step == STEPS[1]:
@@ -535,9 +569,9 @@ def moat_box(t, j):
     if m["b"] is None or ans.get("moat_b") is not None:
         yesno("(b) 2021~2023년에도 2020년만큼 지켰나요?", t, "moat_b", "네", "아니요")
     group = next((g for g in D.PEER_GROUPS.values() if t in g), [])
-    field("text_input", "비교할 경쟁사 티커 (쉼표로)", t, "peers", default=", ".join([x for x in group if x != t][:4]), placeholder="예: MA, AXP")
+    peers = field("text_input", "비교할 경쟁사 티커 (쉼표로)", t, "peers", default=", ".join([x for x in group if x != t][:4]), placeholder="예: MA, AXP")
     if st.button("경쟁사 이익률 가져오기", key="peer_go"):
-        syms = [x.strip().upper().replace(".", "-") for x in (st.session_state[f"{t}|peers"] or "").split(",") if x.strip()][:6]
+        syms = [x.strip().upper().replace(".", "-") for x in (peers or "").split(",") if x.strip()][:6]
         got = {}
         with st.spinner("경쟁사 공시를 읽는 중이에요."):
             for s in syms:
@@ -615,8 +649,8 @@ def step3(t, c, j, v, rec, now, ready, out, t_src, t_day, p_src):
         st.caption(f"성장률: 주당순이익 {pc(gr['eps'])}, 주당 오너이익 {pc(gr['oe'])} 중 낮은 값을 써요 ({gr['years']}년 치, 시작·끝은 3년 평균)."
                    + (" 15%를 넘는 성장률은 15%로 낮췄어요." if ok(v["g"]) and v["g"] > E.MAX_GROWTH else ""))
         st.caption(f"국채 10년물 {pc(v['t10'])} ({t_src} {t_day})")
-        if c.get("shares_basic"):
-            st.caption("이 회사는 희석 주식 수를 하나로 적지 않아서 발행 주식 수를 썼어요. 보고서의 희석 주식 수를 아래에 넣으면 더 정확해요.")
+        if gr["total"]:
+            st.caption("주식 수를 몰라서 성장률은 주당이 아니라 회사 전체 이익으로 계산했어요. 주식이 줄어온 회사는 실제보다 낮게, 늘어온 회사는 높게 나와요.")
     if v["gr"]["slow"]:
         st.warning(f"최근 3년 성장률({pc(v['gr']['recent'])})이 10년 성장률의 절반도 안 돼요. 느려진 이유를 확인하세요.")
     if v["hot"]:
@@ -723,10 +757,6 @@ def group_of(t):
     return next((g.replace("한국 ", "") for g, m in D.PEER_GROUPS.items() if t in m), "")
 
 
-def _cash(k):
-    B[k] = float(st.session_state["w_" + k] or 0)
-
-
 def page_account():
     put("<p class='big'>내 계좌</p>")
     hs, cash, p = my_account()
@@ -751,8 +781,9 @@ def page_account():
     put("<div class='h'>현금</div>")
     c1, c2 = st.columns(2)
     for col, k, lab, step in ((c1, "cash_usd", "달러", 100.0), (c2, "cash_krw", "원", 10000.0)):
-        st.session_state.setdefault("w_" + k, float(B[k]))
-        col.number_input(lab, min_value=0.0, step=step, key="w_" + k, on_change=_cash, args=(k,), format="%.0f" if k == "cash_krw" else "%.2f")
+        with col:
+            widget("number_input", lab, k, float(B[k]), lambda v, k=k: B.update({k: float(v or 0)}), min_value=0.0, step=step,
+                   format="%.0f" if k == "cash_krw" else "%.2f")
     with st.expander("이미 갖고 있는 주식 넣기 · 고치기", expanded=not B["hold"]):
         with st.form("hold", clear_on_submit=True):
             mk = st.radio("시장", ["미국", "한국"], horizontal=True)
@@ -833,7 +864,7 @@ def trade(side, t, n, price, why):
         B["cash_usd"] += n * price
         if h["shares"] <= 0:
             B["hold"].remove(h)
-    st.session_state.pop("w_cash_usd", None)
+    renew("cash_usd")
     B["log"].insert(0, {"date": today(), "side": side, "ticker": t, "n": n, "price": price, "why": why, "flags": flags})
     return None
 
@@ -880,8 +911,8 @@ def page_log():
             if b is None:
                 st.error("백업 내용을 읽지 못했어요. 지금 기록은 그대로예요.")
             else:
-                for k in [k for k in st.session_state if "|" in str(k) or str(k).startswith("w_")]:
-                    del st.session_state[k]
+                for k in ["cash_usd", "cash_krw"] + [f"{t}|{k}" for x in (B, b) for t, a in x["ans"].items() for k in a]:
+                    renew(k)
                 st.session_state["book"] = b
                 st.rerun()
 

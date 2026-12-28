@@ -297,10 +297,14 @@ def base_growth(rows, normalize=False):
         return [f(r) / r["shares"] if ok(f(r)) and ok(r.get("shares")) else None for r in rows]
     eps, oe = per(lambda r: r.get("ni")), per(lambda r: owner_earnings(r, normalize))
     ge, go = growth10(eps), growth10(oe)
+    total = not any(ok(r.get("shares")) for r in rows)
+    if total:  # 주식 수를 전혀 모르는 회사는 주당이 아니라 회사 전체 이익으로 (화면에 알려요)
+        eps, oe = col(rows, "ni"), [owner_earnings(r, normalize) for r in rows]
+        ge, go = growth10(eps), growth10(oe)
     g = min(ge, go) if ok(ge) and ok(go) else None
     recent = [x for x in (growth3(eps), growth3(oe)) if ok(x)]
     return {"eps": ge, "oe": go, "g": g, "recent": min(recent) if recent else None,
-            "slow": ok(g) and g > 0 and bool(recent) and min(recent) < g / 2, "years": len(rows)}
+            "slow": ok(g) and g > 0 and bool(recent) and min(recent) < g / 2, "years": len(rows), "total": total}
 
 
 def dcf(oe, g, tg, r, years=5):

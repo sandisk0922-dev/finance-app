@@ -145,3 +145,17 @@ def test_split_adjustment():
     sp = D.find_splits(facts)
     assert sp == [("2021-02-10", 4)]
     assert set(D.diluted_shares(facts, sp).values()) == {400.0}
+
+
+def test_split_and_shares_from_eps():
+    """주식 수가 공시에 없으면(구글의 2021년 이전) 주당순이익으로 분할과 주식 수를 찾아요"""
+    ni, eps = [], []
+    for y in range(2015, 2024):
+        for filed in (y + 1, y + 2, y + 3):
+            k = dict(start=f"{y}-01-01", end=f"{y}-12-31", filed=f"{filed}-02-10", form="10-K")
+            ni.append(dict(k, val=4000.0))
+            eps.append(dict(k, val=40.0 / (20 if filed >= 2022 else 1)))
+    facts = {"facts": {"us-gaap": {"NetIncomeLoss": {"units": {"USD": ni}}, D.EPS_TAG: {"units": {"USD/shares": eps}}}}}
+    sp = D.find_splits(facts)
+    assert sp == [("2022-02-10", 20)]
+    assert {round(v) for v in D.diluted_shares(facts, sp).values()} == {2000}

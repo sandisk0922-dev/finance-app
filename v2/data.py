@@ -161,20 +161,6 @@ def val_at(s, d, tol=20):
     return float(v) if isnum(float(v)) else None
 
 
-def shares_outstanding(facts):
-    node = facts.get("facts", {}).get("dei", {}).get("EntityCommonStockSharesOutstanding")
-    arr = (node or {}).get("units", {}).get("shares") or []
-    if arr:
-        last_end = max(it["end"] for it in arr)
-        latest = [it for it in arr if it["end"] == last_end]
-        accn = max(latest, key=lambda it: it.get("filed", ""))["accn"]
-        vals = [float(it["val"]) for it in latest if it["accn"] == accn]
-        if vals:
-            return sum(vals)
-    s = instant(points(facts, ["CommonStockSharesOutstanding"], unit="shares"))
-    return float(s.iloc[-1]) if len(s) else None
-
-
 def _naver(code):
     r = requests.get("https://fchart.stock.naver.com/sise.nhn",
                      params={"symbol": code, "timeframe": "day", "count": 3000, "requestType": 0},
@@ -456,6 +442,7 @@ STOCK10 = {
 DEBT_KEYS = ["ltd_nc", "ltd_c", "debt_cur", "stb", "ltd_all"]
 SHARE_TAGS = ["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
               "WeightedAverageNumberOfSharesOutstandingBasic"]
+EPS_TAG = "EarningsPerShareDiluted"
 SPLIT_NICE = [1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50]
 
 
@@ -482,6 +469,19 @@ def find_splits(facts):
                     for x in (n, 1 / n):
                         if abs(r / x - 1) < 0.015:
                             found.append([f1, f2, x])
+    # 주식 수를 종류별로만 적던 회사(구글 등)는 주당순이익이 1/20로 고쳐진 것으로 찾아요. 우연을 막으려고 두 기간 이상 같아야 해요.
+    by, eps = defaultdict(list), []
+    for it in _raw(facts, EPS_TAG, "USD/shares"):
+        by[(it.get("start"), it["end"])].append((it["filed"], float(it["val"])))
+    for lst in by.values():
+        lst.sort()
+        for (f1, v1), (f2, v2) in zip(lst, lst[1:]):
+            if f1 != f2 and v1 * v2 > 0 and min(abs(v1), abs(v2)) >= 0.2:
+                for n in SPLIT_NICE[1:]:
+                    for x in (n, 1 / n):
+                        if abs(v1 / v2 / x - 1) < 0.02:
+                            eps.append([f1, f2, x])
+    found += [e for e in eps if sum(o[2] == e[2] and o[0] < e[1] and e[0] < o[1] for o in eps) >= 2]
     # 기간이 겹치고 배수가 같으면 같은 분할이에요
     found.sort()
     merged = []
@@ -516,6 +516,15 @@ def diluted_shares(facts, splits):
                 best[k] = (float(it["val"]) * split_factor(splits, it["filed"]), it["filed"])
         for k, (v, _) in best.items():
             out.setdefault(k, v)
+    # 희석 주식 수가 비어 있으면: 순이익 ÷ 희석 주당순이익
+    ni, best = points(facts, FLOW10["ni"]), {}
+    for it in _raw(facts, EPS_TAG, "USD/shares"):
+        k = (_d(it.get("start")), _d(it["end"]))
+        if k[0] and abs(float(it["val"])) >= 0.2 and (k not in best or it["filed"] >= best[k][1]):
+            best[k] = (float(it["val"]) / split_factor(splits, it["filed"]), it["filed"])
+    for k, (v, _) in best.items():
+        if k not in out and isnum(ni.get(k)) and ni[k] / v > 0:
+            out[k] = ni[k] / v
     return out
 
 
@@ -624,7 +633,7 @@ def guess_kind(sic):
         return "손해보험"
     if s == 6324:
         return "일반"  # 건강보험은 일반 회사 기준
-    if 1000 <= s <= 3999 or 5000 <= s <= 5999 or 4000 <= s <= 4959:
+    if 1000 <= s <= 3999 or 5000 <= s <= 5999 or 4000 <= s <= 4699 or 4800 <= s <= 4959:
         return "재고·설비"
     return "일반"
 
@@ -656,12 +665,11 @@ def load_us(cik, ticker, name):
                if "ifrs-full" in gaap or "us-gaap" in gaap else "연간 실적 자료가 아직 없어요.")
         return {"ok": False, "msg": why}
     sub = get_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json") or {}
-    if not isnum(t["shares_now"]):
-        # 희석 주식 수를 종류별로만 적는 회사(비자 등)는 지금 발행 주식 수로 대신해요
-        t["shares_now"], t["shares_basic"] = shares_outstanding(facts), True
+    # 희석 주식 수도 주당순이익도 종류별로만 적는 회사(비자 등)는 shares_now가 비어요.
+    # 발행 주식 수는 일부 종류만 잡혀서 크게 틀릴 수 있으니 대신 쓰지 않고, 화면에서 직접 넣게 해요.
     sic = str(sub.get("sic") or "")
     return dict(t, ok=True, ticker=ticker, name=name, cik=cik, sic=sic, industry=sub.get("sicDescription") or "",
-                exchanges=[x for x in (sub.get("exchanges") or []) if x], kind=guess_kind(sic), hint=sic_hint(sic, t["rows"]))
+                exchanges=list(dict.fromkeys(x for x in (sub.get("exchanges") or []) if x)), kind=guess_kind(sic), hint=sic_hint(sic, t["rows"]))
 
 
 # ─── 주가 ───
@@ -745,7 +753,8 @@ def treasury10(day=None):
             return float(s.iloc[-1]) / 100, "Yahoo ^TNX", f"{s.index[-1]:%Y-%m-%d}"
     except Exception:
         pass
-    r = requests.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": "DGS10"}, headers=WEB_HEADERS, timeout=15)
+    r = requests.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": "DGS10", "cosd": (dt.date.today() - dt.timedelta(days=30)).isoformat()},
+                     timeout=15)  # FRED는 브라우저인 척하는 이름표를 막아서 기본 이름표로 요청해요
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text), na_values=".").dropna()
     return float(df.iloc[-1, 1]) / 100, "FRED DGS10", str(df.iloc[-1, 0])
