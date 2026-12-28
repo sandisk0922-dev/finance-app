@@ -1,0 +1,751 @@
+# -*- coding: utf-8 -*-
+"""
+자료 받아오기 (SEC 공시 10년 치, 주가, 환율, 국채 금리)
+
+앞부분은 지금 쓰는 app.py에서 그대로 가져온 함수들이고,
+뒷부분(load_us 아래)이 5대원칙 계산에 필요한 '10년 표'를 만드는 새 부분이에요.
+"""
+import datetime as dt
+import io
+import json
+import math
+import os
+import re
+import time
+from collections import defaultdict
+
+import pandas as pd
+import requests
+import streamlit as st
+
+
+SEC_HEADERS = {"User-Agent": "PersonalFinanceViewer/1.0 contact@example.com", "Accept-Encoding": "gzip, deflate"}
+
+WEB_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
+
+TEST_DIR = os.environ.get("FINAPP_TEST_DIR")  # 개발자 시험용 (평소엔 신경 쓰지 않아도 돼요)
+
+
+def isnum(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and not (isinstance(v, float) and math.isnan(v))
+
+
+def div(a, b):
+    if not isnum(a) or not isnum(b) or b == 0:
+        return None
+    return a / b
+
+
+def _test_file(name):
+    p = os.path.join(TEST_DIR, name)
+    return p if os.path.exists(p) else None
+
+
+@st.cache_data(ttl=60 * 60 * 12, show_spinner=False)
+def get_json(url):
+    if TEST_DIR:
+        name = url.split("/")[-1]
+        if "/submissions/" in url:
+            name = "sub_" + str(int(name[3:13])) + ".json"
+        p = _test_file(name)
+        if not p:
+            return None
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    last = None
+    for i in range(3):
+        try:
+            r = requests.get(url, headers=SEC_HEADERS, timeout=30)
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code == 404:
+                return None
+            last = f"HTTP {r.status_code}"
+        except requests.RequestException as e:
+            last = str(e)
+        time.sleep(1 + i)
+    raise RuntimeError(last or "알 수 없는 오류")
+
+
+def norm(t):
+    """비교용 글자: 소문자로, 띄어쓰기·점·쉼표 같은 기호는 빼요 (예: 'Space X' → 'spacex')"""
+    return re.sub(r"[^0-9a-z가-힣]", "", str(t).lower())
+
+_TAIL = r"(\b(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|holdings?|group|sa|nv|ag|se|llc|lp|the|adr|ads)\b|/[a-z]+/|[.,])"
+
+
+@st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
+def ticker_table():
+    data = get_json("https://www.sec.gov/files/company_tickers.json")
+    rows = [{"ticker": v["ticker"].upper(), "name": v["title"], "cik": int(v["cik_str"])} for v in data.values()]
+    # SEC 목록은 회사 규모(시가총액) 큰 순서라서, 이름으로 찾을 때 큰 회사가 먼저 나오게 순서를 그대로 둬요
+    df = pd.DataFrame(rows).drop_duplicates("ticker").reset_index(drop=True)
+    # 이름 찾기용: n = 기호 뺀 이름, core = 'Inc', 'Corp' 같은 꼬리말까지 뺀 이름 (예: 'spaceexplorationtechnologies')
+    df["n"] = df["name"].map(norm)
+    df["core"] = df["name"].str.lower().str.replace(_TAIL, "", regex=True).map(norm)
+    return df
+
+GOOD_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "20-F/A", "40-F", "6-K", "8-K", "10-KT",
+              "S-1", "S-1/A", "F-1", "F-1/A", "424B4"}  # 상장 신청서(S-1)의 숫자도 써요: 막 상장한 회사의 지난 실적
+
+
+def _d(s):
+    return dt.date.fromisoformat(s) if s else None
+
+
+def points(facts, concepts, unit="USD", tax="us-gaap"):
+    """여러 이름(개념) 중 '가장 최근까지 쓰인 이름'을 우선해서 (시작일, 종료일) -> 값 사전을 만들어요.
+    (회사가 예전에 잘못 쓰다 만 이름 때문에 숫자가 튀는 걸 막아요)"""
+    node_all = facts.get("facts", {}).get(tax, {})
+    per = []
+    for order, c in enumerate(concepts):
+        arr = (node_all.get(c) or {}).get("units", {}).get(unit)
+        if not arr:
+            continue
+        best = {}
+        for it in arr:
+            if it.get("form") and it["form"] not in GOOD_FORMS:
+                continue
+            key = (_d(it.get("start")), _d(it["end"]))
+            if key not in best or it.get("filed", "") >= best[key][1]:
+                best[key] = (float(it["val"]), it.get("filed", ""))
+        if best:
+            latest = max(k[1] for k in best)
+            per.append((latest, -order, best))
+    per.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    out = {}
+    for _, _, best in per:
+        for k, (v, _) in best.items():
+            out.setdefault(k, v)
+    return out
+
+
+def quarterly(pts):
+    """3개월 값을 만들어요. 누적값(6·9·12개월)끼리 빼서 빈 분기도 채워요."""
+    q, by_start = {}, defaultdict(list)
+    for (s, e), v in pts.items():
+        if s is None:
+            continue
+        if 80 <= (e - s).days <= 100:
+            q[e] = v
+        by_start[s].append((e, v))
+    for s, lst in by_start.items():
+        lst.sort()
+        for (e1, v1), (e2, v2) in zip(lst, lst[1:]):
+            if 80 <= (e2 - e1).days <= 100 and e2 not in q:
+                q[e2] = v2 - v1
+    return pd.Series(q, dtype="float64").sort_index()
+
+
+def instant(pts):
+    return pd.Series({e: v for (s, e), v in pts.items() if s is None}, dtype="float64").sort_index()
+
+
+def ttm_of(qser):
+    """분기 값 4개를 이어서 더한 '최근 12개월' 값. 분기가 빠져 있으면 건너뛰어요."""
+    s = qser.dropna()
+    idx, out = list(s.index), {}
+    for i in range(3, len(idx)):
+        if 250 <= (idx[i] - idx[i - 3]).days <= 300:
+            out[idx[i]] = float(s.iloc[i - 3:i + 1].sum())
+    return pd.Series(out, dtype="float64")
+
+
+def val_at(s, d, tol=20):
+    if s is None or d is None or not len(s):
+        return None
+    near = [x for x in s.index if abs((x - d).days) <= tol]
+    if not near:
+        return None
+    v = s[near[-1]]
+    return float(v) if isnum(float(v)) else None
+
+
+def shares_outstanding(facts):
+    node = facts.get("facts", {}).get("dei", {}).get("EntityCommonStockSharesOutstanding")
+    arr = (node or {}).get("units", {}).get("shares") or []
+    if arr:
+        last_end = max(it["end"] for it in arr)
+        latest = [it for it in arr if it["end"] == last_end]
+        accn = max(latest, key=lambda it: it.get("filed", ""))["accn"]
+        vals = [float(it["val"]) for it in latest if it["accn"] == accn]
+        if vals:
+            return sum(vals)
+    s = instant(points(facts, ["CommonStockSharesOutstanding"], unit="shares"))
+    return float(s.iloc[-1]) if len(s) else None
+
+
+def _naver(code):
+    r = requests.get("https://fchart.stock.naver.com/sise.nhn",
+                     params={"symbol": code, "timeframe": "day", "count": 3000, "requestType": 0},
+                     headers=WEB_HEADERS, timeout=20)
+    if r.status_code != 200:
+        return None
+    items = re.findall(r'data="(\d{8})\|[^|]*\|[^|]*\|[^|]*\|([\d.]+)\|', r.text)
+    if not items:
+        return None
+    return pd.Series([float(c) for _, c in items], index=pd.to_datetime([d for d, _ in items], format="%Y%m%d"),
+                     dtype="float64").sort_index()
+
+
+def kst_today():
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
+
+
+@st.cache_data(ttl=60 * 60 * 3, show_spinner=False)
+def usd_krw(day=None):
+    """오늘 1달러 = 몇 원인지 (무료 환율 사이트 2곳 → 안 되면 Yahoo).
+    day(한국 날짜)가 바뀌면 저장해 둔 값을 버리고 새로 받아와요. 같은 날 안에서도 3시간마다 다시 받아요."""
+    if TEST_DIR:
+        return 1400.0, "시험 데이터", dt.date.today().isoformat()
+    try:
+        r = requests.get("https://api.frankfurter.app/latest", params={"from": "USD", "to": "KRW"}, timeout=10)
+        if r.status_code == 200:
+            j = r.json()
+            return float(j["rates"]["KRW"]), "유럽중앙은행(Frankfurter)", j.get("date", "")
+    except Exception:
+        pass
+    try:
+        r = requests.get("https://open.er-api.com/v6/latest/USD", timeout=10)
+        if r.status_code == 200:
+            j = r.json()
+            return float(j["rates"]["KRW"]), "ExchangeRate-API", j.get("time_last_update_utc", "")[:16]
+    except Exception:
+        pass
+    s, _ = _yahoo_chart("KRW=X", "1mo")
+    if s is not None and len(s):
+        return float(s.iloc[-1]), "Yahoo", f"{s.index[-1]:%Y-%m-%d}"
+    raise RuntimeError("환율을 받아오지 못했어요")
+
+PEER_GROUPS = {
+    "반도체": ["NVDA", "AMD", "INTC", "AVGO", "QCOM", "MU", "TXN", "ADI", "MRVL", "ARM", "NXPI", "ON"],
+    "반도체 장비": ["AMAT", "LRCX", "KLAC", "ASML", "TER", "ENTG"],
+    "소프트웨어": ["MSFT", "ORCL", "ADBE", "CRM", "NOW", "INTU", "PLTR", "SNOW", "WDAY"],
+    "인터넷 광고·SNS": ["GOOGL", "META", "PINS", "SNAP", "RDDT", "TTD"],
+    "온라인 쇼핑": ["AMZN", "SHOP", "EBAY", "ETSY", "MELI", "PDD", "BABA", "CPNG"],
+    "전기차·자동차": ["TSLA", "GM", "F", "RIVN", "LCID", "TM", "STLA"],
+    "AI 데이터센터·클라우드": ["CRWV", "NBIS", "IREN", "APLD", "CIFR", "WULF"],
+    "양자컴퓨터": ["IONQ", "RGTI", "QBTS", "QUBT", "ARQQ"],
+    "바이오": ["AMGN", "VRTX", "MRNA", "GILD", "REGN", "BIIB", "BNTX", "ALNY"],
+    "제약": ["LLY", "JNJ", "PFE", "MRK", "ABBV", "BMY", "NVO", "AZN"],
+    "헬스케어 보험": ["UNH", "ELV", "CI", "HUM", "CVS", "CNC"],
+    "미국 은행": ["JPM", "BAC", "WFC", "C", "GS", "MS", "USB"],
+    "카드·결제": ["V", "MA", "PYPL", "AXP", "COF", "FI"],
+    "대형 마트·유통": ["WMT", "COST", "TGT", "HD", "LOW", "KR", "DG"],
+    "석유·가스": ["XOM", "CVX", "COP", "OXY", "SLB", "EOG"],
+    "영상·음악 스트리밍": ["NFLX", "DIS", "WBD", "ROKU", "SPOT"],
+    "사이버보안": ["CRWD", "PANW", "FTNT", "ZS", "NET", "OKTA", "S"],
+    "항공우주·방산": ["LMT", "RTX", "NOC", "GD", "BA", "LHX"],
+    "우주": ["RKLB", "ASTS", "LUNR", "PL", "RDW"],
+    "원전·전력": ["CEG", "VST", "OKLO", "SMR", "NEE", "GEV", "TLN"],
+    "음료·과자": ["KO", "PEP", "MDLZ", "KHC", "HSY", "MNST"],
+    "외식": ["MCD", "SBUX", "CMG", "YUM", "DPZ", "QSR"],
+    "통신": ["T", "VZ", "TMUS"],
+    "한국 반도체": ["005930", "000660", "042700", "058470", "403870", "240810", "039030", "000990"],
+    "한국 2차전지": ["373220", "006400", "096770", "247540", "086520", "003670", "066970"],
+    "한국 자동차": ["005380", "000270", "012330", "204320", "011210"],
+    "한국 인터넷": ["035420", "035720", "323410", "377300"],
+    "한국 게임": ["259960", "036570", "251270", "263750", "293490"],
+    "한국 바이오·제약": ["207940", "068270", "196170", "000100", "128940", "326030", "302440"],
+    "한국 금융지주": ["105560", "055550", "086790", "316140", "138040", "024110"],
+    "한국 증권": ["006800", "005940", "016360", "039490", "071050"],
+    "한국 조선": ["009540", "329180", "010140", "042660", "010620"],
+    "한국 방산·항공": ["012450", "079550", "064350", "047810"],
+    "한국 전력·원전": ["034020", "267260", "298040", "010120", "052690", "015760"],
+    "한국 화학": ["051910", "011170", "009830", "011780"],
+    "한국 철강": ["005490", "004020", "460860"],
+    "한국 통신": ["017670", "030200", "032640"],
+    "한국 엔터": ["352820", "041510", "035900", "122870"],
+    "한국 화장품": ["090430", "051900", "192820", "161890", "278470"],
+    "한국 식품": ["097950", "271560", "004370", "003230", "280360"],
+    "한국 전자부품·가전": ["066570", "009150", "011070", "034220"],
+    "한국 유통": ["139480", "023530", "069960", "282330", "007070"],
+    "한국 항공": ["003490", "272450", "089590"],
+}
+
+KO_NAMES = {
+    "애플": "AAPL", "마이크로소프트": "MSFT", "마소": "MSFT", "엔비디아": "NVDA", "아마존": "AMZN", "구글": "GOOGL",
+    "알파벳": "GOOGL", "메타": "META", "페이스북": "META", "테슬라": "TSLA", "브로드컴": "AVGO", "버크셔해서웨이": "BRK-B",
+    "버크셔": "BRK-B", "일라이릴리": "LLY", "릴리": "LLY", "비자": "V", "마스터카드": "MA", "제이피모건": "JPM",
+    "JP모건": "JPM", "월마트": "WMT", "엑슨모빌": "XOM", "유나이티드헬스": "UNH", "존슨앤존슨": "JNJ", "프록터앤갬블": "PG",
+    "홈디포": "HD", "코스트코": "COST", "넷플릭스": "NFLX", "오라클": "ORCL", "어도비": "ADBE", "세일즈포스": "CRM",
+    "에이엠디": "AMD", "인텔": "INTC", "퀄컴": "QCOM", "마이크론": "MU", "텍사스인스트루먼트": "TXN",
+    "어플라이드머티리얼즈": "AMAT", "램리서치": "LRCX", "케이엘에이": "KLAC", "팔란티어": "PLTR", "코어위브": "CRWV",
+    "아이온큐": "IONQ", "리게티컴퓨팅": "RGTI", "리게티": "RGTI", "디웨이브": "QBTS", "퀀텀컴퓨팅": "QUBT",
+    "슈퍼마이크로": "SMCI", "델": "DELL", "아이비엠": "IBM", "시스코": "CSCO", "코카콜라": "KO", "펩시코": "PEP",
+    "펩시": "PEP", "맥도날드": "MCD", "스타벅스": "SBUX", "나이키": "NKE", "디즈니": "DIS", "보잉": "BA",
+    "록히드마틴": "LMT", "캐터필러": "CAT", "쉐브론": "CVX", "화이자": "PFE", "모더나": "MRNA", "머크": "MRK",
+    "애브비": "ABBV", "뱅크오브아메리카": "BAC", "골드만삭스": "GS", "모건스탠리": "MS", "웰스파고": "WFC",
+    "페이팔": "PYPL", "우버": "UBER", "에어비앤비": "ABNB", "로블록스": "RBLX", "코인베이스": "COIN", "로빈후드": "HOOD",
+    "마이크로스트래티지": "MSTR", "스트래티지": "MSTR", "리비안": "RIVN", "루시드": "LCID", "알리바바": "BABA",
+    "쿠팡": "CPNG", "크라우드스트라이크": "CRWD", "팔로알토": "PANW", "스노우플레이크": "SNOW", "데이터독": "DDOG",
+    "아리스타": "ANET", "마벨": "MRVL", "버티브": "VRT", "비스트라": "VST", "컨스텔레이션에너지": "CEG", "오클로": "OKLO",
+    "뉴스케일": "SMR", "로켓랩": "RKLB", "아처": "ACHR", "조비": "JOBY", "사운드하운드": "SOUN", "빅베어": "BBAI",
+    "템퍼스": "TEM", "레딧": "RDDT", "듀오링고": "DUOL", "앱러빈": "APP", "소파이": "SOFI", "어펌": "AFRM",
+    "마라톤디지털": "MARA", "라이엇": "RIOT", "서클": "CRCL", "유니티": "U", "제너럴모터스": "GM", "지엠": "GM",
+    "포드": "F", "쓰리엠": "MMM", "제너럴일렉트릭": "GE", "아메리칸익스프레스": "AXP", "아멕스": "AXP", "블랙록": "BLK",
+    "버라이즌": "VZ", "에이티앤티": "T", "티모바일": "TMUS", "컴캐스트": "CMCSA", "인튜이트": "INTU", "서비스나우": "NOW",
+    "워크데이": "WDAY", "줌": "ZM", "도큐사인": "DOCU", "핀터레스트": "PINS", "스냅": "SNAP", "이베이": "EBAY",
+    "타깃": "TGT", "룰루레몬": "LULU", "치폴레": "CMG", "버텍스": "VRTX", "인튜이티브서지컬": "ISRG", "에이에스엠엘": "ASML",
+    "ASML": "ASML", "아스트라제네카": "AZN", "샤오미": "XIACY", "아마존닷컴": "AMZN", "알파벳A": "GOOGL",
+    "구글C": "GOOG", "넥스트에라": "NEE", "듀크에너지": "DUK", "유나이티드파슬": "UPS", "페덱스": "FDX",
+    "블록": "XYZ", "스퀘어": "XYZ", "쇼피파이": "SHOP", "몽고디비": "MDB", "클라우드플레어": "NET", "지스케일러": "ZS",
+    "옥타": "OKTA", "트윌리오": "TWLO", "엔페이즈": "ENPH", "퍼스트솔라": "FSLR", "아이렌": "IREN", "갤럭시디지털": "GLXY",
+    "비트마인": "BMNR", "써클": "CRCL", "엑손모빌": "XOM", "존슨앤드존슨": "JNJ", "피앤지": "PG", "코카": "KO",
+    # 바이오·헬스케어
+    "암젠": "AMGN", "앰젠": "AMGN", "길리어드": "GILD", "길리어드사이언스": "GILD", "리제네론": "REGN", "바이오젠": "BIIB",
+    "버텍스파마": "VRTX", "버텍스파마슈티컬스": "VRTX", "다나허": "DHR", "써모피셔": "TMO", "애보트": "ABT", "애벗": "ABT",
+    "메드트로닉": "MDT", "스트라이커": "SYK", "일루미나": "ILMN", "노보노디스크": "NVO", "브리스톨마이어스": "BMY",
+    "브리스톨마이어스스퀴브": "BMY", "비엠에스": "BMY", "씨브이에스": "CVS", "시그나": "CI", "휴마나": "HUM", "엘레반스": "ELV",
+    "힘스앤허스": "HIMS", "힘스": "HIMS", "바이오엔텍": "BNTX", "노바백스": "NVAX", "리커전": "RXRX", "크리스퍼": "CRSP",
+    "인사이트": "INCY", "앨나일람": "ALNY", "에드워즈": "EW", "덱스콤": "DXCM", "보스턴사이언티픽": "BSX", "조에티스": "ZTS",
+    "맥케슨": "MCK", "센틴": "CNC", "아이큐비아": "IQV", "인슐렛": "PODD", "레스메드": "RMD", "아이덱스": "IDXX",
+    # 반도체·기술
+    "티에스엠씨": "TSM", "TSMC": "TSM", "대만반도체": "TSM", "소니": "SONY", "씨게이트": "STX", "웨스턴디지털": "WDC",
+    "샌디스크": "SNDK", "시놉시스": "SNPS", "케이던스": "CDNS", "아날로그디바이스": "ADI", "온세미": "ON", "엔엑스피": "NXPI",
+    "마이크로칩": "MCHP", "글로벌파운드리스": "GFS", "코히런트": "COHR", "루멘텀": "LITE", "크레도": "CRDO",
+    "아스테라랩스": "ALAB", "셀레스티카": "CLS", "네비우스": "NBIS", "테라다인": "TER", "오토데스크": "ADSK",
+    "아틀라시안": "TEAM", "허브스팟": "HUBS", "일렉트로닉아츠": "EA", "테이크투": "TTWO", "로쿠": "ROKU", "에이치피": "HPQ",
+    "휴렛팩커드": "HPQ", "휴렛팩커드엔터프라이즈": "HPE", "넷앱": "NTAP", "퓨어스토리지": "PSTG", "시에나": "CIEN",
+    "노키아": "NOK", "에릭슨": "ERIC", "스포티파이": "SPOT", "메르카도리브레": "MELI", "바이두": "BIDU", "징동": "JD",
+    "핀둬둬": "PDD", "테무": "PDD", "니오": "NIO", "샤오펑": "XPEV", "리오토": "LI", "퀀텀스케이프": "QS",
+    "플러그파워": "PLUG", "블룸에너지": "BE", "선런": "RUN", "아이온큐": "IONQ",
+    # 소비·산업·금융·에너지
+    "부킹홀딩스": "BKNG", "익스피디아": "EXPE", "메리어트": "MAR", "힐튼": "HLT", "로우스": "LOW", "티제이맥스": "TJX",
+    "필립모리스": "PM", "알트리아": "MO", "몬델리즈": "MDLZ", "허쉬": "HSY", "크래프트하인즈": "KHC", "제너럴밀스": "GIS",
+    "콜게이트": "CL", "킴벌리클라크": "KMB", "에스티로더": "EL", "유나이티드항공": "UAL", "델타항공": "DAL",
+    "아메리칸항공": "AAL", "사우스웨스트": "LUV", "카니발": "CCL", "노스롭그루먼": "NOC", "레이시온": "RTX", "알티엑스": "RTX",
+    "제너럴다이내믹스": "GD", "허니웰": "HON", "디어": "DE", "존디어": "DE", "유니언퍼시픽": "UNP", "웨이스트매니지먼트": "WM",
+    "시티그룹": "C", "씨티": "C", "찰스슈왑": "SCHW", "블랙스톤": "BX", "케이케이알": "KKR", "프로그레시브": "PGR", "처브": "CB",
+    "에이아이지": "AIG", "메트라이프": "MET", "아메리칸타워": "AMT", "프롤로지스": "PLD", "리얼티인컴": "O", "에퀴닉스": "EQIX",
+    "디지털리얼티": "DLR", "코노코필립스": "COP", "옥시덴탈": "OXY", "슐럼버거": "SLB", "뉴몬트": "NEM", "프리포트": "FCX",
+    "스페이스x": "SPCX", "스페이스엑스": "SPCX", "스페이스익스플로레이션": "SPCX",
+    "린데": "LIN", "셔윈윌리엄스": "SHW", "다우": "DOW", "듀폰": "DD", "도요타": "TM", "토요타": "TM", "혼다": "HMC",
+}
+
+KO_LOOK = {norm(k): v for k, v in KO_NAMES.items()}  # 띄어쓰기·대소문자 상관없이 찾기용
+
+
+def has_hangul(t):
+    return any("가" <= ch <= "힣" for ch in t)
+
+EN_NAMES = {
+    "spacex": "SPCX", "spaceexploration": "SPCX", "spaceexplorationtechnologies": "SPCX",
+    "google": "GOOGL", "facebook": "META", "berkshire": "BRK-B", "berkshirehathaway": "BRK-B", "jpmorgan": "JPM",
+    "jpmorganchase": "JPM", "bankofamerica": "BAC", "bofa": "BAC", "goldman": "GS", "goldmansachs": "GS",
+    "tsmc": "TSM", "cocacola": "KO", "coke": "KO", "pepsi": "PEP", "exxon": "XOM", "exxonmobil": "XOM",
+    "att": "T", "tmobile": "TMUS", "pg": "PG", "procterandgamble": "PG", "procter": "PG", "jnj": "JNJ",
+    "johnsonandjohnson": "JNJ", "lilly": "LLY", "elililly": "LLY", "mcdonalds": "MCD", "disney": "DIS",
+    "microstrategy": "MSTR", "square": "XYZ", "block": "XYZ", "hp": "HPQ", "hewlettpackard": "HPQ", "3m": "MMM",
+    "generalmotors": "GM", "generalelectric": "GE", "amex": "AXP", "americanexpress": "AXP", "nvidia": "NVDA",
+    "amazon": "AMZN", "apple": "AAPL", "microsoft": "MSFT", "tesla": "TSLA", "netflix": "NFLX", "intel": "INTC",
+    "boeing": "BA", "nike": "NKE", "starbucks": "SBUX", "walmart": "WMT", "costco": "COST", "oracle": "ORCL",
+    "salesforce": "CRM", "adobe": "ADBE", "palantir": "PLTR", "coreweave": "CRWV", "ionq": "IONQ", "rigetti": "RGTI",
+    "alibaba": "BABA", "coupang": "CPNG", "uber": "UBER", "airbnb": "ABNB", "paypal": "PYPL", "pfizer": "PFE",
+    "moderna": "MRNA", "amgen": "AMGN", "vertex": "VRTX", "broadcom": "AVGO", "micron": "MU", "qualcomm": "QCOM",
+    "supermicro": "SMCI", "sandisk": "SNDK", "toyota": "TM", "sony": "SONY", "asml": "ASML", "circle": "CRCL",
+    "robinhood": "HOOD", "coinbase": "COIN", "rocketlab": "RKLB", "spotify": "SPOT", "shopify": "SHOP",
+}
+
+
+def _us_row(sym):
+    hit = ticker_table()[ticker_table()["ticker"] == sym]
+    return hit.iloc[0] if len(hit) else None
+
+
+def _us_cands(df, skip=None, n=3):
+    return [{"pick": t, "label": f"{t} · {nm[:24]}"} for t, nm in zip(df["ticker"], df["name"]) if t != skip][:n]
+
+
+def find_us(w):
+    """미국 회사 찾기 → (행 또는 None, 다른 후보, 어떻게 찾았는지)"""
+    sym = re.sub(r"^([A-Z]{1,5})[ ./]+([A-Z])$", r"\1-\2", w.strip().upper())  # BRK.B · BRK B → BRK-B
+    row = _us_row(sym.replace(" ", ""))
+    if row is not None:
+        return row, [], "ticker"
+    key = norm(w)
+    if not key:
+        return None, [], None
+    alias = EN_NAMES.get(key) or KO_LOOK.get(key)
+    if alias and _us_row(alias) is not None:
+        return _us_row(alias), [], "alias"
+    core, full = ticker_table()["core"], ticker_table()["n"]
+    steps = [core == key, full == key, core.str.startswith(key) if len(key) >= 2 else None,
+             full.str.contains(key, regex=False) if len(key) >= 3 else None]
+    words = re.findall(r"[0-9a-z]+", w.lower())
+    if len(words) >= 2:  # 단어 여러 개: 순서가 달라도 모든 단어가 이름에 들어 있으면
+        low = ticker_table()["name"].str.lower()
+        m = pd.Series(True, index=ticker_table().index)
+        for wd in words:
+            m &= low.str.contains(r"\b" + re.escape(wd), regex=True)
+        steps.append(m)
+    for m in steps:
+        if m is None:
+            continue
+        cand = ticker_table()[m]
+        if len(cand):
+            return cand.iloc[0], _us_cands(cand, cand.iloc[0]["ticker"]), "name"
+    return None, [], None
+
+
+@st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
+def _yahoo_search_raw(q):
+    r = requests.get("https://query2.finance.yahoo.com/v1/finance/search",
+                     params={"q": q, "quotesCount": 8, "newsCount": 0, "listsCount": 0}, headers=WEB_HEADERS, timeout=6)
+    r.raise_for_status()  # 실패는 저장하지 않아요 (다음에 다시 시도)
+    return [{"symbol": x["symbol"].upper(), "name": x.get("longname") or x.get("shortname") or "",
+             "type": x.get("quoteType", "")} for x in r.json().get("quotes", []) if x.get("symbol")]
+
+
+def yahoo_search(q):
+    """Yahoo 검색창과 같은 검색 (별명·줄임말·영어 이름에 강해요). 안 되면 빈 목록."""
+    if TEST_DIR:
+        p = _test_file("yahoo_search.json")
+        return json.load(open(p, encoding="utf-8")).get(norm(q), []) if p else []
+    try:
+        return _yahoo_search_raw(q.strip())
+    except Exception:
+        return []
+
+
+# ─────────────────────────────────────────────
+# 여기부터 5대원칙용: 10년 표 만들기
+# ─────────────────────────────────────────────
+ANNUAL_FORMS = {"10-K", "10-K/A", "10-KT", "20-F", "20-F/A", "40-F"}
+
+FLOW10 = {
+    "rev": ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
+            "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet", "SalesRevenueGoodsNet",
+            "SalesRevenueServicesNet", "RevenuesNetOfInterestExpense"],
+    "cogs": ["CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold", "CostOfServices"],
+    "gross": ["GrossProfit"],
+    "op": ["OperatingIncomeLoss"],
+    "ni": ["NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"],
+    "ocf": ["NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"],
+    "capex": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets",
+              "PaymentsForCapitalImprovements", "PaymentsToAcquireOtherPropertyPlantAndEquipment"],
+    "sbc": ["ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"],
+    "da": ["DepreciationDepletionAndAmortization", "DepreciationAmortizationAndAccretionNet",
+           "DepreciationAndAmortization", "Depreciation"],
+    "interest": ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt"],
+    "tax": ["IncomeTaxExpenseBenefit"],
+    "pretax": ["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+               "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"],
+    "acq": ["PaymentsToAcquireBusinessesNetOfCashAcquired", "PaymentsToAcquireBusinessesGross"],
+    "d_ar": ["IncreaseDecreaseInAccountsReceivable", "IncreaseDecreaseInReceivables"],
+    "d_inv": ["IncreaseDecreaseInInventories"],
+}
+STOCK10 = {
+    "cash": ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", "Cash"],
+    "sti": ["ShortTermInvestments", "MarketableSecuritiesCurrent", "AvailableForSaleSecuritiesDebtSecuritiesCurrent"],
+    "assets": ["Assets"],
+    "equity": ["StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
+    "ca": ["AssetsCurrent"],
+    "cl": ["LiabilitiesCurrent"],
+    "inv": ["InventoryNet"],
+    "ap": ["AccountsPayableCurrent", "AccountsPayableAndAccruedLiabilitiesCurrent", "AccountsPayableTradeCurrent"],
+    "defrev": ["ContractWithCustomerLiabilityCurrent", "DeferredRevenueCurrent"],
+    "ltd_nc": ["LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations", "SeniorLongTermNotes",
+               "LongTermNotesPayable", "ConvertibleLongTermNotesPayable", "ConvertibleDebtNoncurrent"],
+    "ltd_c": ["LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent", "ConvertibleNotesPayableCurrent",
+              "ConvertibleDebtCurrent"],
+    "debt_cur": ["DebtCurrent"],
+    "stb": ["ShortTermBorrowings", "CommercialPaper", "OtherShortTermBorrowings"],
+    "ltd_all": ["LongTermDebt", "DebtLongtermAndShorttermCombinedAmount", "DebtInstrumentCarryingAmount"],
+}
+DEBT_KEYS = ["ltd_nc", "ltd_c", "debt_cur", "stb", "ltd_all"]
+SHARE_TAGS = ["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
+              "WeightedAverageNumberOfSharesOutstandingBasic"]
+SPLIT_NICE = [1.5, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20, 25, 30, 40, 50]
+
+
+def _raw(facts, tag, unit, tax="us-gaap"):
+    arr = ((facts.get("facts", {}).get(tax, {}).get(tag) or {}).get("units") or {}).get(unit) or []
+    return [it for it in arr if (not it.get("form") or it["form"] in GOOD_FORMS) and it.get("filed")]
+
+
+def find_splits(facts):
+    """주식 분할 찾기. 같은 기간의 주식 수가 나중 보고서에서 2배·10배로 고쳐 적혔으면 그 사이에 분할이 있었던 거예요.
+    결과: [(분할 뒤 숫자가 처음 나온 제출일, 배수)]"""
+    found = []
+    for tag in SHARE_TAGS:
+        by = defaultdict(list)
+        for it in _raw(facts, tag, "shares"):
+            by[(it.get("start"), it["end"])].append((it["filed"], float(it["val"])))
+        for lst in by.values():
+            lst.sort()
+            for (f1, v1), (f2, v2) in zip(lst, lst[1:]):
+                if v1 <= 0 or v2 <= 0 or f1 == f2:
+                    continue
+                r = v2 / v1
+                for n in SPLIT_NICE:
+                    for x in (n, 1 / n):
+                        if abs(r / x - 1) < 0.015:
+                            found.append([f1, f2, x])
+    # 기간이 겹치고 배수가 같으면 같은 분할이에요
+    found.sort()
+    merged = []
+    for lo, hi, x in found:
+        for m in merged:
+            if abs(m[2] / x - 1) < 0.02 and lo < m[1] and m[0] < hi:
+                m[0], m[1] = max(m[0], lo), min(m[1], hi)
+                break
+        else:
+            merged.append([lo, hi, x])
+    return sorted((hi, x) for _, hi, x in merged)
+
+
+def split_factor(splits, filed):
+    f = 1.0
+    for first_after, x in splits:
+        if filed < first_after:
+            f *= x
+    return f
+
+
+def diluted_shares(facts, splits):
+    """(시작일, 종료일) → 희석 주식 수. 옛날 숫자는 분할에 맞춰 지금 기준으로 고쳐요."""
+    out = {}
+    for tag in SHARE_TAGS:
+        best = {}
+        for it in _raw(facts, tag, "shares"):
+            if not it.get("start") or float(it["val"]) <= 0:
+                continue
+            k = (_d(it["start"]), _d(it["end"]))
+            if k not in best or it["filed"] >= best[k][1]:
+                best[k] = (float(it["val"]) * split_factor(splits, it["filed"]), it["filed"])
+        for k, (v, _) in best.items():
+            out.setdefault(k, v)
+    return out
+
+
+def _at(facts, tags, d, tol=10):
+    """날짜 d의 재무상태표 숫자. 앞에 적은 이름부터 차례로 찾아요."""
+    for tag in tags:
+        s = instant(points(facts, [tag]))
+        v = val_at(s, d, tol)
+        if v is not None:
+            return v
+    return None
+
+
+def balance_at(facts, d):
+    b = {k: _at(facts, tags, d) for k, tags in STOCK10.items()}
+    cur = b["debt_cur"] if isnum(b["debt_cur"]) else (
+        sum(x for x in (b["ltd_c"], b["stb"]) if isnum(x)) if isnum(b["ltd_c"]) or isnum(b["stb"]) else None)
+    if isnum(b["ltd_nc"]):
+        long = b["ltd_nc"]
+    elif isnum(b["ltd_all"]):
+        long = max(0.0, b["ltd_all"] - (b["ltd_c"] or 0.0))
+    else:
+        long = None
+    b["debt_short"], b["debt_long"] = cur, long
+    b["debt"] = (cur or 0.0) + (long or 0.0) if isnum(cur) or isnum(long) else None
+    b["liquid"] = b["cash"] + (b["sti"] or 0.0) if isnum(b["cash"]) else None
+    return b
+
+
+def fiscal_ends(facts):
+    """연차보고서(10-K·20-F)에 적힌 회계연도 끝나는 날들"""
+    ends = {}
+    for tag in FLOW10["ni"] + FLOW10["rev"]:
+        for it in _raw(facts, tag, "USD"):
+            if it.get("form") in ANNUAL_FORMS and it.get("start") and 350 <= (_d(it["end"]) - _d(it["start"])).days <= 380:
+                ends[_d(it["end"])] = max(ends.get(_d(it["end"]), ""), it["filed"])
+    if not ends:
+        return []
+    # 가장 최근 결산일에서 1년씩 거슬러 올라가며, 결산일이 아닌 날(분기 말로 끊은 1년)은 버려요
+    keep = [max(ends)]
+    for e in sorted(ends, reverse=True)[1:]:
+        if 350 <= (keep[-1] - e).days <= 385:
+            keep.append(e)
+    return sorted(keep)
+
+
+def build_table(facts, years=10):
+    """회사 하나의 최근 10년 표 + 최근 12개월 + 최근 재무상태표"""
+    ends = fiscal_ends(facts)[-years:]
+    if not ends:
+        return None
+    splits = find_splits(facts)
+    flows = {k: points(facts, tags) for k, tags in FLOW10.items()}
+    dil = diluted_shares(facts, splits)
+
+    def year_val(pts, e):
+        c = [v for (s, x), v in pts.items() if s and abs((x - e).days) <= 10 and 350 <= (x - s).days <= 380]
+        return c[0] if c else None
+
+    rows = []
+    for e in ends:
+        r = {"end": e, **{k: year_val(p, e) for k, p in flows.items()}, "shares": year_val(dil, e)}
+        r.update({f"bs_{k}": v for k, v in balance_at(facts, e).items()})
+        rows.append(finish_row(r))
+
+    # 최근 12개월: 분기 4개를 더해요. 하나라도 없으면 마지막 회계연도를 써요.
+    ttm = None
+    t = {k: ttm_of(quarterly(p)) for k, p in flows.items()}
+    anchor = next((t[k] for k in ("ocf", "ni") if len(t[k])), None)
+    if anchor is not None and anchor.index[-1] > ends[-1]:
+        d = anchor.index[-1]
+        cand = {"end": d, **{k: val_at(s, d, 10) for k, s in t.items()}}
+        if all(isnum(cand[k]) or not isnum(rows[-1][k]) for k in ("rev", "ni", "ocf", "capex", "sbc")):
+            ttm = finish_row(cand)
+    # 가장 최근 희석 주식 수 (끝나는 날이 가장 늦은 것, 그중 가장 짧은 기간)
+    shares_now = None
+    if dil:
+        last = max(x for _, x in dil)
+        shares_now = dil[max((k for k in dil if k[1] == last), key=lambda k: k[0])]
+    bs_date = max((s.index[-1] for s in (instant(points(facts, STOCK10[k])) for k in ("assets", "equity")) if len(s)),
+                  default=None)
+    bs = balance_at(facts, bs_date) if bs_date else {}
+    ever_debt = any(_raw(facts, tag, "USD") for k in DEBT_KEYS for tag in STOCK10[k])
+    last_filed = max((it["filed"] for tag in SHARE_TAGS + FLOW10["ni"] for it in
+                      _raw(facts, tag, "shares" if tag in SHARE_TAGS else "USD")), default="")
+    return {"rows": rows, "ttm": ttm, "bs": bs, "bs_date": bs_date, "splits": splits, "ever_debt": ever_debt,
+            "shares_now": shares_now, "last_filed": last_filed}
+
+
+def finish_row(r):
+    if not isnum(r.get("gross")) and isnum(r.get("rev")) and isnum(r.get("cogs")):
+        r["gross"] = r["rev"] - r["cogs"]
+    r["op_est"] = False
+    if not isnum(r.get("op")) and isnum(r.get("pretax")):  # 영업이익을 따로 안 적는 회사: 세전이익 + 이자
+        r["op"], r["op_est"] = r["pretax"] + (r.get("interest") or 0.0), True
+    r["fcf"] = r["ocf"] - r["capex"] if isnum(r.get("ocf")) and isnum(r.get("capex")) else None
+    return r
+
+
+# 업종 번호(SIC) → 원칙 2에서 쓸 회사 종류 (화면에서 바꿀 수 있어요)
+def guess_kind(sic):
+    s = int(sic) if str(sic).isdigit() else 0
+    if 6020 <= s <= 6099 or s in (6712,):
+        return "은행"
+    if s == 6331:
+        return "손해보험"
+    if s == 6324:
+        return "일반"  # 건강보험은 일반 회사 기준
+    if 1000 <= s <= 3999 or 5000 <= s <= 5999 or 4000 <= s <= 4959:
+        return "재고·설비"
+    return "일반"
+
+
+def sic_hint(sic, rows):
+    """이익을 예측하기 어려운 업종인지 알려 주는 힌트. 결정은 사용자가 해요."""
+    s = int(sic) if str(sic).isdigit() else 0
+    if 1000 <= s <= 1499 or s in (2911, 3312, 3330, 3334):
+        return "원자재 업종이에요. 제품 값이 시장에서 정해져서 이익을 예측하기 어려워요."
+    if s in (2834, 2835, 2836, 8731):
+        return "제약·바이오 업종이에요. 신약 결과에 이익이 달린 회사인지 확인해 보세요."
+    if s == 3674:
+        return "반도체 업종이에요. 메모리처럼 값이 크게 출렁이는 제품인지 확인해 보세요."
+    last = [r["ni"] for r in rows[-2:] if isnum(r.get("ni"))]
+    if last and min(last) < 0:
+        return "최근 2년 안에 적자가 있어요."
+    return ""
+
+
+@st.cache_data(ttl=60 * 60 * 12, show_spinner=False)
+def load_us(cik, ticker, name):
+    facts = get_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
+    if not facts:
+        return {"ok": False, "msg": "SEC에 숫자 자료가 없어요. 펀드이거나 해외에만 상장된 회사일 수 있어요."}
+    t = build_table(facts)
+    if not t:
+        gaap = facts.get("facts", {})
+        why = ("이 회사는 국제회계기준(IFRS)이나 달러가 아닌 돈으로 보고해서 아직 자동으로 읽지 못해요."
+               if "ifrs-full" in gaap or "us-gaap" in gaap else "연간 실적 자료가 아직 없어요.")
+        return {"ok": False, "msg": why}
+    sub = get_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json") or {}
+    if not isnum(t["shares_now"]):
+        # 희석 주식 수를 종류별로만 적는 회사(비자 등)는 지금 발행 주식 수로 대신해요
+        t["shares_now"], t["shares_basic"] = shares_outstanding(facts), True
+    sic = str(sub.get("sic") or "")
+    return dict(t, ok=True, ticker=ticker, name=name, cik=cik, sic=sic, industry=sub.get("sicDescription") or "",
+                exchanges=[x for x in (sub.get("exchanges") or []) if x], kind=guess_kind(sic), hint=sic_hint(sic, t["rows"]))
+
+
+# ─── 주가 ───
+def _yahoo_chart(sym, rng="max"):
+    """(종가, 분할 목록). 배당을 뺀 수정주가가 아니라, 분할만 맞춘 실제 종가예요 (과거 PER 계산용)."""
+    ses = requests.Session()
+    ses.headers.update(WEB_HEADERS)
+    crumb = None
+    try:
+        ses.get("https://fc.yahoo.com", timeout=10)
+        cr = ses.get("https://query2.finance.yahoo.com/v1/test/getcrumb", timeout=10)
+        if cr.status_code == 200 and cr.text and "<" not in cr.text:
+            crumb = cr.text.strip()
+    except requests.RequestException:
+        pass
+    for host in ("query1", "query2"):
+        params = {"range": rng, "interval": "1d", "events": "split"}
+        if crumb:
+            params["crumb"] = crumb
+        r = ses.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{sym}", params=params, timeout=20)
+        if r.status_code != 200:
+            continue
+        res = r.json()["chart"]["result"][0]
+        s = pd.Series(res["indicators"]["quote"][0]["close"], dtype="float64",
+                      index=pd.to_datetime(res.get("timestamp") or [], unit="s").normalize()).dropna()
+        sp = [(dt.datetime.fromtimestamp(x["date"], dt.timezone.utc).date().isoformat(), x["numerator"] / x["denominator"])
+              for x in ((res.get("events") or {}).get("splits") or {}).values() if x.get("denominator")]
+        if len(s):
+            return s, sorted(sp)
+    return None, []
+
+
+def _nasdaq(sym):
+    h = dict(WEB_HEADERS, **{"Accept": "application/json, text/plain, */*", "Origin": "https://www.nasdaq.com",
+                             "Referer": "https://www.nasdaq.com/"})
+    today = dt.date.today()
+    r = requests.get(f"https://api.nasdaq.com/api/quote/{sym}/historical", headers=h, timeout=25,
+                     params={"assetclass": "stocks", "fromdate": f"{today.year - 10}-01-01", "todate": today.isoformat(),
+                             "limit": 9999})
+    rows = ((((r.json() or {}).get("data") or {}).get("tradesTable") or {}).get("rows") or []) if r.status_code == 200 else []
+    if not rows:
+        return None, []
+    return pd.Series([float(str(x["close"]).replace("$", "").replace(",", "")) for x in rows], dtype="float64",
+                     index=pd.to_datetime([x["date"] for x in rows], format="%m/%d/%Y")).sort_index(), []
+
+
+@st.cache_data(ttl=60 * 30, show_spinner=False)
+def prices(ticker, market="US"):
+    """(일별 종가, 분할 목록, 출처). 모두 실패하면 오류를 내서 실패가 저장되지 않게 해요."""
+    if TEST_DIR:
+        p = _test_file(f"price_{ticker}.json")
+        if not p:
+            raise RuntimeError("주가를 받아오지 못했어요")
+        with open(p, encoding="utf-8") as f:
+            j = json.load(f)
+        return pd.Series(j["close"], index=pd.to_datetime(j["date"]), dtype="float64"), [], "시험 데이터"
+    if market == "KR":
+        tries = [("네이버", lambda: (_naver(ticker), [])), ("Yahoo", lambda: _yahoo_chart(f"{ticker}.KS")),
+                 ("Yahoo", lambda: _yahoo_chart(f"{ticker}.KQ"))]
+    else:
+        sym = ticker.replace(".", "-")
+        tries = [("Yahoo", lambda: _yahoo_chart(sym)), ("Nasdaq", lambda: _nasdaq(sym))]
+    for name, fn in tries:
+        try:
+            s, sp = fn()
+            if s is not None and len(s):
+                return s[~s.index.duplicated(keep="last")].sort_index(), sp, name
+        except Exception:
+            pass
+    raise RuntimeError("주가를 받아오지 못했어요")
+
+
+@st.cache_data(ttl=60 * 60 * 3, show_spinner=False)
+def treasury10(day=None):
+    """미국 국채 10년물 현물 금리 → (0.0484, '출처', '날짜'). 야후 ^TNX → FRED DGS10 순서."""
+    if TEST_DIR:
+        return 0.0484, "시험 데이터", "2026-12-18"
+    try:
+        s, _ = _yahoo_chart("%5ETNX", "1mo")
+        if s is not None and 0.1 < float(s.iloc[-1]) < 20:
+            return float(s.iloc[-1]) / 100, "Yahoo ^TNX", f"{s.index[-1]:%Y-%m-%d}"
+    except Exception:
+        pass
+    r = requests.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": "DGS10"}, headers=WEB_HEADERS, timeout=15)
+    r.raise_for_status()
+    df = pd.read_csv(io.StringIO(r.text), na_values=".").dropna()
+    return float(df.iloc[-1, 1]) / 100, "FRED DGS10", str(df.iloc[-1, 0])

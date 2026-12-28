@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- 내 기록을 이 폰(브라우저) 안에만 저장하는 작은 부품. 서버에는 남기지 않아요. -->
+<html><body><script>
+const KEY = "jb-principles-book";
+const send = (type, data) => window.parent.postMessage(Object.assign({isStreamlitMessage: true, type}, data), "*");
+let told = false;
+function report(value) { send("streamlit:setComponentValue", {value, dataType: "json"}); }
+window.addEventListener("message", (e) => {
+  if (e.source !== window.parent || !e.data || e.data.type !== "streamlit:render") return;
+  const args = e.data.args || {};
+  try {
+    if (args.mode === "save") { if (args.text) localStorage.setItem(KEY, args.text); }
+    else if (!told) { told = true; report({ok: true, text: localStorage.getItem(KEY)}); }
+  } catch (err) { if (!told) { told = true; report({ok: false, text: null}); } }
+  send("streamlit:setFrameHeight", {height: 0});
+});
+send("streamlit:componentReady", {apiVersion: 1});
+</script></body></html>
