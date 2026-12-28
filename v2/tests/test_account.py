@@ -126,3 +126,23 @@ def test_whole_number_cash_opens(run):
     """소수점 없이 저장된 현금(0, 500)도 열려야 해요"""
     assert not run("내 계좌", cash_usd=0, cash_krw=0).exception and not run("내 계좌", cash_usd=500).exception
     assert not run("내 계좌", cash_usd=500, base={"date": "2026-12-01", "usd": 500, "krw": 0}).exception
+
+
+def test_reset_asks_first_and_can_be_undone(run):
+    have = {"ticker": "V", "market": "US", "name": "VISA INC.", "shares": 3, "cost": 200.0, "group": "", "broken": False, "iv": None}
+    log = [{"date": "2026-12-02", "side": "매수", "ticker": "V", "n": 3, "price": 200.0, "why": "싸서 샀어요", "flags": []}]
+    dep = [{"date": "2026-12-02", "usd": 0.0, "krw": 5000.0}]
+    a = run("내 계좌", base={"date": "2026-12-01", "usd": 900.0, "krw": 0.0}, dep=dep, hold=[have], cash_usd=300.0, cash_krw=5000.0, log=log,
+            ans={"V": {"sentence": "카드 결제망"}})
+    before = json.loads(json.dumps(book(a)))
+    click(a, "계좌 리셋")
+    assert book(a) == before  # 한 번 누른 것으로는 지워지지 않아요
+    click(a, "취소")
+    assert book(a) == before
+    click(click(a, "계좌 리셋"), "네, 계좌를 지울게요")
+    b = book(a)
+    assert (b["base"], b["dep"], b["hold"], b["cash_usd"], b["cash_krw"], b["log"]) == ({}, [], [], 0.0, 0.0, [])
+    assert b["list"] == before["list"] and b["ans"] == before["ans"]
+    assert next(x for x in a.number_input if x.label == "달러").value == 0
+    click(a, "방금 지운 계좌 되돌리기")
+    assert book(a) == before

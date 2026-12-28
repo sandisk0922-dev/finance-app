@@ -70,7 +70,9 @@ details.it summary::-webkit-details-marker { display: none; }
 .gauge .zone { left: 0; top: 62px; font-size: .95rem; font-weight: 600; color: var(--main); }
 .stApp button[kind="primary"], .stApp button[kind="primaryFormSubmit"] { min-height: 56px; border-radius: 6px; background: var(--main); border-color: var(--main); color: var(--on) !important; }
 .stApp button[kind="primary"] p, .stApp button[kind="primaryFormSubmit"] p { font-size: 1.1rem; font-weight: 700; color: var(--on); }
+.stApp button[kind="primary"]:disabled { background: var(--soft); border-color: var(--line); } .stApp button[kind="primary"]:disabled p { color: var(--sub); }
 .stApp button[kind="secondary"] { min-height: 46px; }
+.st-key-reset button p, .st-key-reset_yes button p { color: var(--bad); } .st-key-reset_yes button { border-color: var(--bad) !important; }
 .stApp input { min-height: 48px; font-size: 1.05rem !important; }
 /* 아래쪽 메뉴 */
 .st-key-nav { position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 999; padding: 4px 8px calc(8px + env(safe-area-inset-bottom));
@@ -505,6 +507,7 @@ NAV = [(HOME, "grid_view"), (COMP, "search"), (LIST, "list"), (ACC, "account_bal
 def go(page, t=None):
     st.session_state["now_page"] = page
     st.session_state["now_step"] = None
+    st.session_state["ask_reset"] = False
     if t:
         hold("q", t)
 
@@ -1421,8 +1424,8 @@ def page_setup():
     if st.button("이대로 시작하기", key="start", type="primary", width="stretch", disabled=u + w <= 0):
         B["base"], B["dep"] = {"date": today(), "usd": u, "krw": w}, []
         set_cash(*left)
-        for x in ("cap_usd", "cap_krw"):
-            st.session_state.pop("now_" + x, None)
+        for x in ("now_cap_usd", "now_cap_krw", "wiped"):
+            st.session_state.pop(x, None)
         st.session_state["flash"] = "시작할 준비가 됐어요. 이제 새로 넣은 돈만 적으면 돼요."
         st.rerun()
 
@@ -1459,10 +1462,12 @@ def add_money():
 
 
 def page_account():
+    flash()
     if not B["base"]:
+        if st.session_state.get("wiped"):
+            st.button("방금 지운 계좌 되돌리기", key="unreset", on_click=undo_reset, width="stretch")
         page_setup()
         return
-    flash()
     hs, cash, p = my_account()
     sigs = {h["ticker"]: (None, "한국 주식의 매도 기준은 한국판 문서를 따라요.") if h["market"] == "KR" else
             E.sell_signal(h["price"], iv_of(h["ticker"]), h["shares"], h.get("broken")) for h in hs}
@@ -1519,6 +1524,49 @@ def page_account():
                        format="%.0f" if k == "krw" else "%.2f")
         put("<p class='p'>주식을 여기서 고치면 현금은 바뀌지 않아요.</p>")
         hold_form()
+    reset_box()
+
+
+ACCOUNT = ("base", "dep", "hold", "cash_usd", "cash_krw", "log")  # 계좌 리셋이 지우는 것. 구매 목록(list)과 회사에 적은 답(ans)은 남겨요
+
+
+def swap_account(new):
+    """계좌 내용만 통째로 바꾸고, 바꾸기 전 내용을 돌려줘요"""
+    old = {k: B[k] for k in ACCOUNT}
+    B.update(json.loads(json.dumps(new)))
+    for k in ("cash_usd", "cash_krw", "base_usd", "base_krw", "cap_usd", "cap_krw"):
+        renew(k)
+    for k in ("now_cap_usd", "now_cap_krw", "cap_old", "now_buy", "now_side", "ask_reset"):
+        st.session_state.pop(k, None)
+    return old
+
+
+def do_reset():
+    st.session_state["wiped"] = swap_account({k: EMPTY[k] for k in ACCOUNT})
+    st.session_state["flash"] = "계좌를 비웠어요. 처음 설정부터 다시 할 수 있어요."
+
+
+def undo_reset():
+    swap_account(st.session_state.pop("wiped"))
+    st.session_state["flash"] = "지우기 전 계좌로 되돌렸어요."
+
+
+def ask_reset(v):
+    st.session_state["ask_reset"] = v
+
+
+def reset_box():
+    """맨 아래 계좌 리셋. 실수로 눌러도 지워지지 않게 한 번 더 물어요"""
+    put("<div class='cut' style='margin:2rem 0 1rem'></div>")
+    if not st.session_state.get("ask_reset"):
+        st.button("계좌 리셋", key="reset", on_click=ask_reset, args=(True,), width="stretch")
+        return
+    put("<div class='h bad'>정말 지울까요?</div><p class='p'>투자 자본, 넣은 돈, 갖고 있는 주식, 현금, 사고판 기록이 모두 지워지고 처음 설정으로 돌아가요. "
+        "구매 목록의 살 가격과 회사 보기에 적은 답은 남아요.</p>")
+    st.download_button("지우기 전에 백업 파일 받기", json.dumps(B, ensure_ascii=False), file_name=f"5대원칙_백업_{today()}.json", mime="application/json",
+                       key="reset_backup", width="stretch")
+    st.button("취소", key="reset_no", on_click=ask_reset, args=(False,), width="stretch")
+    st.button("네, 계좌를 지울게요", key="reset_yes", on_click=do_reset, width="stretch")
 
 
 def sell_page():
@@ -1675,7 +1723,7 @@ def page_log():
             else:
                 for k in ["cash_usd", "cash_krw", "base_usd", "base_krw", "cap_usd", "cap_krw"] + [f"{t}|{k}" for x in (B, b) for t, a in x["ans"].items() for k in a]:
                     renew(k)
-                for k in ("now_cap_usd", "now_cap_krw", "cap_old", "now_buy"):
+                for k in ("now_cap_usd", "now_cap_krw", "cap_old", "now_buy", "wiped", "ask_reset"):
                     st.session_state.pop(k, None)
                 st.session_state["book"] = b
                 st.rerun()
