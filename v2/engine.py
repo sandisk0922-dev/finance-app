@@ -52,16 +52,21 @@ def gate_profit(rows):
     return item("통과", val, f"적자가 2번 이하예요. {ref}")
 
 
+def wear(r):
+    """설비투자와 비교할 감가상각. 인수로 생긴 무형자산 상각은 뺀 값이 있으면 그걸 써요 (EBITDA에는 원래 감가상각을 써요)"""
+    return r.get("da_own", r.get("da"))
+
+
 def cash_inflated(rows):
     """설비투자 < 감가상각이 최근 5년 중 3년 이상"""
-    return sum(ok(r.get("capex")) and ok(r.get("da")) and r["capex"] < r["da"] for r in rows[-5:]) >= 3
+    return sum(ok(r.get("capex")) and ok(wear(r)) and r["capex"] < wear(r) for r in rows[-5:]) >= 3
 
 
 def norm_fcf(r):
     """정상화한 잉여현금흐름: 설비투자가 감가상각보다 적으면 감가상각만큼 썼다고 봐요"""
     if not ok(r.get("ocf")) or not ok(r.get("capex")):
         return None
-    return r["ocf"] - max(r["capex"], r["da"] if ok(r.get("da")) else 0.0)
+    return r["ocf"] - max(r["capex"], wear(r) if ok(wear(r)) else 0.0)
 
 
 def gate_cash(rows, normalize=True):
@@ -80,7 +85,7 @@ def gate_cash(rows, normalize=True):
         return item("통과", val, "5년 동안 순이익의 80% 이상이 현금으로 남았어요." + warn, inflated=use)
     if x < 0.6:
         return item("탈락", val, "순이익의 60%도 현금으로 남지 않았어요." + warn, inflated=use)
-    cx, da = col(r5, "capex"), col(r5, "da")
+    cx, da = col(r5, "capex"), [wear(r) for r in r5]
     rev = col(r5, "rev")
     if not all(ok(v) for v in da) or not ok(rev[0]) or not ok(rev[-1]):
         return ask(val, "60~80% 구간인데, 이유를 볼 자료가 비어 있어요." + warn, inflated=use)

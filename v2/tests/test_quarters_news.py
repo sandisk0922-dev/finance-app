@@ -122,3 +122,18 @@ def test_latest_quarter_shares():
     q = D.latest_shares(tr, d(2025, 12, 31))
     assert (q["n"], q["ago"], q["end"]) == (100.0, 120.0, d(2025, 9, 30))
     assert D.latest_shares(tr, d(2026, 9, 30)) is None  # 묵은 숫자는 쓰지 않아요
+
+
+def test_acquired_amortization_is_left_out():
+    r = D.own_da({"da": 100.0, "amort": 40.0, "amort_acq": None}, {"DepreciationDepletionAndAmortization"}, True)
+    assert (r["da_own"], r["amort_out"], r["da"]) == (60.0, 40.0, 100.0)
+    assert D.own_da({"da": 100.0, "amort": 40.0}, {"Depreciation"}, True)["amort_why"] == "dep"  # 이미 빠진 숫자에서 또 빼지 않아요
+    assert D.own_da({"da": 100.0, "amort": 40.0}, {"DepreciationAndAmortization"}, False)["da_own"] == 100.0  # 인수한 적 없는 회사
+    assert D.own_da({"da": 100.0, "amort": 140.0}, {"DepreciationAndAmortization"}, True)["amort_why"] == "none"
+
+
+def test_norm_fcf_uses_own_depreciation():
+    import engine as E
+    r = {"ocf": 200.0, "capex": 50.0, "da": 100.0, "da_own": 60.0}
+    assert E.norm_fcf(r) == 140.0 and E.norm_fcf({**r, "da_own": 30.0}) == 150.0
+    assert not E.cash_inflated([{**r, "da_own": 30.0}] * 5) and E.cash_inflated([r] * 5)

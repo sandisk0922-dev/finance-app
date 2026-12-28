@@ -115,7 +115,7 @@ def trace(facts, concepts, unit="USD", tax="us-gaap"):
                 continue
             key = (_d(it.get("start")), _d(it["end"]))
             if key not in best or it.get("filed", "") >= best[key][1]["filed"]:
-                best[key] = (float(it["val"]), {"form": it.get("form", ""), "filed": it.get("filed", ""), "accn": it.get("accn", "")})
+                best[key] = (float(it["val"]), {"form": it.get("form", ""), "filed": it.get("filed", ""), "accn": it.get("accn", ""), "tag": c})
         if best:
             latest = max(k[1] for k in best)
             per.append((latest, -order, best))
@@ -453,6 +453,9 @@ FLOW10 = {
     "sbc": ["ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"],
     "da": ["DepreciationDepletionAndAmortization", "DepreciationAmortizationAndAccretionNet",
            "DepreciationAndAmortization", "Depreciation"],
+    # 인수로 생긴 무형자산 상각: 앞의 것은 이름에 '인수'가 있고, 뒤의 것은 무형자산 상각 전체예요
+    "amort_acq": ["AmortizationOfAcquiredIntangibleAssets"],
+    "amort": ["AmortizationOfIntangibleAssets"],
     "interest": ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt"],
     "tax": ["IncomeTaxExpenseBenefit"],
     "pretax": ["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
@@ -461,7 +464,7 @@ FLOW10 = {
     "d_ar": ["IncreaseDecreaseInAccountsReceivable", "IncreaseDecreaseInReceivables"],
     "d_inv": ["IncreaseDecreaseInInventories"],
 }
-CASH_ITEMS = {"ocf", "capex", "sbc", "da", "acq", "d_ar", "d_inv"}  # 현금흐름표에 누적으로 적히는 항목
+CASH_ITEMS = {"ocf", "capex", "sbc", "da", "amort_acq", "amort", "acq", "d_ar", "d_inv"}  # 현금흐름표에 누적으로 적히는 항목
 STOCK10 = {
     "cash": ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", "Cash"],
     "sti": ["ShortTermInvestments", "MarketableSecuritiesCurrent", "AvailableForSaleSecuritiesDebtSecuritiesCurrent"],
@@ -683,21 +686,35 @@ def build_table(facts, years=10):
         c = [v for (s, x), v in pts.items() if s and abs((x - e).days) <= 10 and 350 <= (x - s).days <= 380]
         return c[0] if c else None
 
+    gw = instant(points(facts, ["Goodwill"]))
+
+    def bought(d):
+        """그 무렵 재무상태표에 영업권(인수 때 더 얹어 준 돈)이 있나"""
+        return any(v > 0 for x, v in gw.items() if abs((x - d).days) <= 380)
+
+    def fy_src(k, e):
+        return next((src for (s, x), (_, src) in traces[k].items() if s and abs((x - e).days) <= 10 and 350 <= (x - s).days <= 380), None)
+
     rows = []
     for e in ends:
         r = {"end": e, **{k: year_val(p, e) for k, p in flows.items()}, "shares": year_val(dil, e)}
         r.update({f"bs_{k}": v for k, v in balance_at(facts, e).items()})
-        rows.append(finish_row(r))
+        rows.append(own_da(finish_row(r), {(fy_src("da", e) or {}).get("tag")}, bought(e) and bought(ends[-1])))
 
     # 최근 1년: 네 분기를 직접 더해요. 분기가 빠져 있으면 마지막 회계연도를 쓰고, 화면에 그렇게 적어요.
     ttm, year = None, last_year(traces, ends[-1])
     if year:
         have = year["sum"]
-        year["annual"] = [k for k in ("sbc", "da") if k not in have and isnum(rows[-1][k])]  # 1년에 한 번만 발표하는 항목(월마트의 주식보상)
+        year["annual"] = [k for k in ("sbc", "da", "amort_acq", "amort") if k not in have and isnum(rows[-1][k])]  # 1년에 한 번만 발표하는 항목(월마트의 주식보상)
         if all(k in have or not isnum(rows[-1][k]) for k in ("rev", "ni", "ocf", "capex")):
             ttm = finish_row({"end": year["ends"][-1], **{k: have.get(k) for k in FLOW10}, **{k: rows[-1][k] for k in year["annual"]}})
-    fy = {k: next((src for (s, e), (_, src) in t.items() if s and abs((e - ends[-1]).days) <= 10 and 350 <= (e - s).days <= 380), None)
-          for k, t in traces.items()}
+            own_da(ttm, {x["tag"] for x in year["src"].get("da") or [fy_src("da", ends[-1]) or {"tag": ""}]}, bought(ttm["end"]))
+    newest = ttm or rows[-1]
+    if newest["amort_why"] == "none":  # 최근 값을 모르면 옛날 해에서만 빼지 않아요 (성장률이 비뚤어져요)
+        for r in rows:
+            if r["amort_out"]:
+                r.update(amort_out=None, amort_why="none", da_own=r["da"])
+    fy = {k: fy_src(k, ends[-1]) for k in traces}
     now = latest_shares(shares, max((e for t in traces.values() for s, e in t if s), default=None))
     bs_date = max((s.index[-1] for s in (instant(points(facts, STOCK10[k])) for k in ("assets", "equity")) if len(s)),
                   default=None)
@@ -707,6 +724,23 @@ def build_table(facts, years=10):
                       _raw(facts, tag, "shares" if tag in SHARE_TAGS else "USD")), default="")
     return {"rows": rows, "ttm": ttm, "bs": bs, "bs_date": bs_date, "splits": splits, "ever_debt": ever_debt,
             "year": year if ttm else None, "fy_src": fy, "shares_q": now, "shares_now": now["n"] if now else None, "last_filed": last_filed}
+
+
+def own_da(r, da_tags, goodwill):
+    """설비투자와 비교할 감가상각(da_own) = 감가상각 − 인수로 생긴 무형자산 상각(amort_out).
+    인수 때 치른 값을 나눠 적는 것이라, 장사를 이어 가려고 다시 쓸 돈이 아니에요.
+    amort_why: 빼지 못했거나 뺄 필요가 없는 까닭 ('dep' 이미 빠져 있음, 'none' 공시에 없음, 'buy' 인수한 흔적 없음)"""
+    # 영업권이 없는 회사(애플)의 무형자산은 인수로 생긴 게 아니라 사용권을 산 것이에요
+    a = r.get("amort_acq") if isnum(r.get("amort_acq")) else r.get("amort") if goodwill else None
+    r["amort_out"], r["amort_why"] = None, ""
+    if "Depreciation" in da_tags:  # 설비 감가상각만 적은 회사(구글·브로드컴)는 뺄 것이 없어요
+        r["amort_why"] = "dep"
+    elif isnum(a) and isnum(r.get("da")) and 0 < a <= r["da"]:
+        r["amort_out"] = a
+    else:
+        r["amort_why"] = "buy" if isnum(r.get("amort")) and not goodwill else "none"
+    r["da_own"] = r["da"] - (r["amort_out"] or 0.0) if isnum(r.get("da")) else None
+    return r
 
 
 def finish_row(r):
@@ -764,7 +798,8 @@ def load_us(cik, ticker, name):
     # 희석 주식 수도 주당순이익도 종류별로만 적는 회사(비자 등)는 shares_now가 비어요.
     # 발행 주식 수는 일부 종류만 잡혀서 크게 틀릴 수 있으니 대신 쓰지 않고, 화면에서 직접 넣게 해요.
     sic = str(sub.get("sic") or "")
-    return dict(t, ok=True, ticker=ticker, name=name, cik=cik, sic=sic, industry=sub.get("sicDescription") or "",
+    # build_table의 계산을 바꾸면 rules도 올려요. 그래야 올라가 있는 앱이 기억해 둔 옛 계산(12시간)을 버리고 새로 계산해요.
+    return dict(t, rules=3, ok=True, ticker=ticker, name=name, cik=cik, sic=sic, industry=sub.get("sicDescription") or "",
                 exchanges=list(dict.fromkeys(x for x in (sub.get("exchanges") or []) if x)), kind=guess_kind(sic), hint=sic_hint(sic, t["rows"]))
 
 

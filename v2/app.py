@@ -355,10 +355,22 @@ def gate1(t, c):
     return ("확인" if left else "통과"), left, us
 
 
+def tuned(t, c):
+    """(10년 표, 최근 1년). 인수 무형자산 상각을 직접 넣었으면, 최근 감가상각에서 차지하는 몫만큼 모든 해에서 빼요"""
+    rows, last, m = c["rows"], c["ttm"] or c["rows"][-1], B["ans"].get(t, {}).get("amort_m")
+    if m is None or not ok(last.get("da")) or last["da"] <= 0:
+        return rows, last
+    part = min(m * 1e8 / last["da"], 1.0)
+
+    def cut(r):
+        return dict(r, amort_out=r["da"] * part, amort_why="", da_own=r["da"] * (1 - part)) if ok(r.get("da")) else r
+    return [cut(r) for r in rows], cut(last)
+
+
 def judge(t, c):
     """원칙 2 전체. 결과: 통과 기준, 점수, 합격 여부 (raw = 자동 판정)"""
     a = B["ans"].get(t, {})
-    kind, rows, last = a.get("kind") or c["kind"], c["rows"], c["ttm"] or c["rows"][-1]
+    kind, (rows, last) = a.get("kind") or c["kind"], tuned(t, c)
     norm = a.get("norm", True)
     cash = E.gate_cash(rows, norm)
     if kind in ("은행", "손해보험"):
@@ -373,6 +385,7 @@ def judge(t, c):
     g = {k: settled(t, k, v) for k, v in raw_g.items()}
     s = {k: settled(t, k, v) for k, v in raw_s.items()}
     return {"kind": kind, "g": g, "s": s, "raw": {**raw_g, **raw_s}, "v": E.verdict(g, s), "norm": norm and cash["inflated"],
+            "spared": norm and not cash["inflated"] and E.cash_inflated([dict(r, da_own=r.get("da")) for r in rows]),
             "inflated": cash["inflated"]}
 
 
@@ -410,10 +423,10 @@ def price_out(t, c, j, hist, splits, t10):
     """원칙 3 전체"""
     a = B["ans"].get(t, {})
     k = later_split(c, splits)
-    rows = [dict(r, shares=r["shares"] * k if ok(r.get("shares")) else None) for r in c["rows"]]
+    rows, last = tuned(t, c)
+    rows = [dict(r, shares=r["shares"] * k if ok(r.get("shares")) else None) for r in rows]
     n = a.get("shares_m") or 0
     shares = n * 1e6 if n else (c["shares_now"] * k if ok(c["shares_now"]) else None)
-    last = c["ttm"] or rows[-1]
     oe_all = E.owner_earnings(last, j["norm"])
     three = [E.owner_earnings(r, j["norm"]) for r in rows[-3:]]
     oe = oe_all / shares if ok(oe_all) and ok(shares) and shares > 0 else None
@@ -440,7 +453,7 @@ def price_out(t, c, j, hist, splits, t10):
         v = {"ok": False, "why": "경기 민감주 방식에 쓸 10년 이익률 자료가 부족해요."}
     if not ok(shares) and not a.get("oe_m"):
         v = {"ok": False, "why": "이 회사는 최근 분기의 희석 주식 수를 한 숫자로 공시하지 않아요. 원칙 3의 '숫자 직접 고치기'에 보고서의 희석 주식 수를 넣어 주세요."}
-    return dict(v, oe=base, oe_now=oe, avg3=avg3, hot=hot, gr=gr, g=g, shares=shares, mono=mono, t10=t10, last=last, norm=j["norm"], split=k)
+    return dict(v, oe=base, oe_now=oe, avg3=avg3, hot=hot, gr=gr, g=g, shares=shares, mono=mono, t10=t10, last=last, norm=j["norm"], spared=j["spared"], split=k)
 
 
 @st.cache_data(ttl=60 * 60 * 24 * 7, show_spinner=False)
@@ -948,6 +961,24 @@ def step1(t, c, listed):
     st.caption("원자재, 신약 바이오, 적자 기술주, 메모리 반도체, 미래 기대만으로 값이 매겨진 보안주는 관찰만 하기로 정했어요.")
 
 
+def a_amort(t):
+    return B["ans"].get(t, {}).get("amort_m")
+
+
+def amort_field(t):
+    field("number_input", "최근 1년 인수 무형자산 상각 (억 달러, 비우면 자동)", t, "amort_m", min_value=0.0, step=0.1, placeholder="보고서에서 다를 때만")
+
+
+def amort_say(last, spared):
+    """감가상각에서 인수 무형자산 상각을 어떻게 다뤘는지"""
+    if ok(last.get("amort_out")):
+        return ("설비투자와 비교할 때 감가상각에서 인수로 생긴 무형자산 상각을 뺐어요. 회사를 살 때 이미 낸 돈을 나눠 적는 것이라 다시 쓸 돈이 아니에요."
+                + (" 그랬더니 설비투자가 모자라지 않아서 현금을 낮추지 않았어요." if spared else ""))
+    return {"dep": "이 회사의 감가상각 숫자에는 무형자산 상각이 들어 있지 않아서 뺄 것이 없어요.",
+            "buy": "이 회사는 인수한 흔적(영업권)이 없어서, 무형자산 상각을 감가상각에서 빼지 않았어요."}.get(
+        last.get("amort_why"), "인수 무형자산 상각을 공시 자료에서 찾지 못해 빼지 못했어요. 회사를 많이 인수한 곳이라면 실제보다 낮게 나오니, 보고서에서 찾아 넣어 주세요.")
+
+
 def step2(t, c, j):
     v = j["v"]
     say = {"합격": "7점 이상이고 0점이 없어서 합격이에요.", "탈락": "기준을 못 넘은 항목이 있어요.", "확인": "아직 확인할 항목이 있어요."}[v["state"]]
@@ -960,9 +991,10 @@ def step2(t, c, j):
     for k, it in j["g"].items():
         show_item(k, it)
         settle_form(t, k, it, j["raw"][k])
-    if j["inflated"]:
+    if j["inflated"] or j["spared"] or a_amort(t) is not None:
         field("toggle", "설비투자가 적은 만큼 현금을 낮춰 계산하기", t, "norm", default=True)
-        st.caption("인수로 생긴 무형자산 상각 때문에 감가상각이 큰 회사라면 끄고 비교해 보세요.")
+        put(f"<p class='p'>{amort_say(tuned(t, c)[1], j['spared'])}</p>")
+        amort_field(t)
     put("<div class='h'>10점 시험</div>")
     a = B["ans"][t]
     for k, it in j["s"].items():
@@ -1031,7 +1063,7 @@ def year_table(c, j):
                + (" 찾은 분할: " + ", ".join(f"{x:g}배" for _, x in c["splits"]) if c["splits"] else ""))
 
 
-ITEM = {"ocf": "영업으로 번 현금", "capex": "설비투자", "sbc": "주식보상", "da": "감가상각"}
+ITEM = {"ocf": "영업으로 번 현금", "capex": "설비투자", "sbc": "주식보상", "da": "감가상각", "amort": "무형자산 상각", "amort_acq": "인수 무형자산 상각"}
 
 
 def span(a, b):
@@ -1060,9 +1092,16 @@ def how_box(t, c, v, t_src, t_day):
              ("잉여현금흐름 (FCF)" + sub(when("ocf")), eokd(last["fcf"]), "")]
     if v["norm"] and ok(last["fcf"]):
         cut = last["fcf"] - E.norm_fcf(last)
-        pairs.append(("적게 쓴 설비투자만큼 더 빼기" + sub("감가상각 − 설비투자" + (f", {when('da')}" if y and "da" in y["annual"] else "")), eokd(cut), ""))
+        put_am = f" − 인수 무형자산 상각 {eok(last['amort_out'])}" if ok(last.get("amort_out")) else ""
+        pairs.append(("적게 쓴 설비투자만큼 더 빼기" + sub(f"감가상각 {eok(last['da'])}{put_am} − 설비투자 {eok(last['capex'])}" if cut > 0 else "최근 1년은 설비투자가 더 많아요"),
+                      eokd(cut), ""))
     pairs += [("주식보상 빼기" + sub(when("sbc")), eokd(last["sbc"]), ""), ("오너이익", eokd(E.owner_earnings(last, v["norm"])), "good")]
     rows_html(pairs)
+    if v["norm"] or v["spared"]:
+        by_hand, general = a.get("amort_m") is not None, not ok(last.get("amort_acq"))
+        put(f"<p class='p'>{amort_say(last, v['spared'])}"
+            + (" 상각은 직접 넣은 값이고, 지난 해에도 같은 비율로 뺐어요." if by_hand else
+               (f" 상각 기준: {when('amort' if general else 'amort_acq')}." + (" 직접 만든 소프트웨어 상각이 조금 섞여 있을 수 있어요." if general else "")) if ok(last.get("amort_out")) else "") + "</p>")
     if y and all(k in y["q"] for k in ("ocf", "capex")):
         q, f = y["q"], lambda x: eok(x) if ok(x) else "·"
         sbc = q.get("sbc") or [None] * 4
@@ -1070,7 +1109,7 @@ def how_box(t, c, v, t_src, t_day):
         put(f"<table class='q4'><tr><th>분기 끝</th><th>번 현금</th><th>설비투자</th><th>FCF</th><th>주식보상</th></tr>{body}"
             f"<tr class='sum'><td>합계</td><td>{f(last['ocf'])}</td><td>{f(last['capex'])}</td><td>{f(last['fcf'])}</td><td>{f(y['sum'].get('sbc'))}</td></tr></table>"
             "<p class='p'>단위: 억 달러. 현금흐름은 보고서에 누적으로 적혀 있어서, 앞 기간을 빼서 분기 값을 구했어요.</p>")
-    links = src_links(c, [x for k in ("ocf", "capex", "sbc") for x in src(k)])
+    links = src_links(c, [x for k in ("ocf", "capex", "sbc", *(("da", "amort_acq", "amort") if v["norm"] or v["spared"] else ())) for x in src(k)])
     put(f"<p class='p'>출처: SEC {links or '공시'}</p>")
 
     put("<div class='h'>2. 주식 한 주의 몫</div>")
@@ -1181,6 +1220,7 @@ def step3(t, c, j, v, rec, now, ready, out, t_src, t_day, p_src):
         field("toggle", "경기 민감주 방식으로 계산하기 (10년 최저·평균·최고 이익률)", t, "cyc", default=False)
         field("number_input", "주당 오너이익 (달러, 비우면 자동)", t, "oe_m", min_value=0.0, step=0.1)
         field("number_input", "기준 성장률 (%, 비우면 자동)", t, "g_m", min_value=-50.0, max_value=50.0, step=0.5)
+        amort_field(t)
         field("number_input", "희석 주식 수 (백만 주, 비우면 자동)", t, "shares_m", min_value=0.0, step=1.0)
         field("number_input", "업종 평균 PER (비우면 빼고 계산)", t, "ind_per", min_value=0.0, step=0.5)
         if t_src in ("직접 입력", "원칙 문서의 12월 18일 값"):
