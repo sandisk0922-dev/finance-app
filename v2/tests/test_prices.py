@@ -31,38 +31,27 @@ def fd(monkeypatch):
     monkeypatch.setattr(D, "price_slot", lambda now=None: "s1")
     monkeypatch.setattr(D, "_yahoo_chart", lambda *a: (None, [("2024-06-10", 10.0)]))
     x = type("F", (), {})()
-    x.calls, x.snap, x.months = [], R(200, {"snapshot": {"price": 120.0, "time_milliseconds": 1798225200000}}), {}
+    x.calls, x.snap = [], R(200, {"snapshot": {"price": 120.0, "time_milliseconds": 1798225200000}})
 
     def get(url, params=None, headers=None, timeout=None, allow_redirects=True):
         assert headers["X-API-KEY"] == KEY and not allow_redirects
         x.calls.append((url, params))
-        if "snapshot" in url:
-            return x.snap(params) if callable(x.snap) else x.snap
-        return x.months.get("p2" if "cursor" in url else "p1", R(200, {"prices": []}))
+        return x.snap(params) if callable(x.snap) else x.snap
     monkeypatch.setattr(D.requests, "get", get)
     yield x
     D.st.cache_data.clear()
 
 
-def bars(rows):
-    return [{"time": t, "close": c} for t, c in rows]
+def past(*rows):
+    return pd.Series([c for _, c in rows], index=pd.to_datetime([t for t, _ in rows]))
 
 
-def test_price_and_history_and_cache(fd):
-    fd.months = {"p1": R(200, {"prices": bars([("2024-04-01", 860.0), ("2024-05-01", 1090.0)]), "next_page_url": D.FD_HOST + "/prices?cursor=a"}),
-                 "p2": R(200, {"prices": bars([("2024-06-03", 123.0), ("2024-07-01", 117.0)])})}
+def test_now_from_fd_past_from_yahoo_and_cache(fd, monkeypatch):
+    monkeypatch.setattr(D, "_yahoo_chart", lambda *a: (past(("2024-05-31", 109.6), ("2099-01-01", 1.0)), [("2024-06-10", 10.0)]))
     s, sp, src = D.prices("NVDA")
-    assert src == "Financial Datasets" and s.iloc[-1] == 120.0 and sp == [("2024-06-10", 10.0)]
-    assert s[pd.Timestamp("2024-05-31")] == pytest.approx(109.0)  # 분할 전 가격을 지금 기준으로
-    assert s[pd.Timestamp("2024-06-28")] == 123.0                 # 결산일이 월말이 아니어도 가장 가까운 월말
-    n = len(fd.calls)
+    assert src == "Financial Datasets" and list(s) == [109.6, 120.0] and sp == [("2024-06-10", 10.0)]
     D.prices("NVDA")
-    assert n == 3 and len(fd.calls) == n  # 두 번째는 돈을 쓰지 않아요
-
-
-def test_adjusted_history_is_left_alone():
-    s = pd.Series({dt.date(2024, 5, 31): 109.0, dt.date(2024, 6, 30): 123.0})
-    assert D.unsplit(s, [("2024-06-10", 10.0)]).equals(s)
+    assert len(fd.calls) == 1  # 한 번만 물어요. 두 번째는 돈을 쓰지 않아요
 
 
 def test_failures_are_not_replaced(fd):
@@ -76,18 +65,15 @@ def test_failures_are_not_replaced(fd):
         D.prices("V")
 
 
-def test_history_failure_keeps_price(fd):
-    fd.months = {"p1": R(402)}
-    s, _, _ = D.prices("V")
+def test_past_failure_keeps_price(fd):
+    s, _, _ = D.prices("V")  # 가짜 Yahoo는 지난 가격을 주지 않아요
     assert list(s) == [120.0]
 
 
-def test_class_shares_and_foreign_next_page(fd):
+def test_class_shares(fd):
     good = fd.snap
     fd.snap = lambda p: good if p["ticker"] == "BRK.B" else R(404)
-    fd.months = {"p1": R(200, {"prices": bars([("2026-10-01", 9.0)]), "next_page_url": "https://evil.example/x"})}
-    s, _, _ = D.prices("BRK-B")
-    assert s.iloc[-1] == 120.0 and not any("evil" in u for u, _ in fd.calls)  # 키를 다른 곳에 보내지 않아요
+    assert D.prices("BRK-B")[0].iloc[-1] == 120.0
 
 
 def test_no_key_and_korea_use_old_sources(fd, monkeypatch):

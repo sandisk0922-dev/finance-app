@@ -720,7 +720,7 @@ def _nasdaq(sym):
 # ─── Financial Datasets (미국 주가) ───
 # 한 번 물을 때마다 돈이 들어서(20달러에 1,000번) 꼭 필요할 때만 물어요.
 #   지금 가격: 장이 열려 있으면 30분에 한 번, 닫혀 있으면 다음 장이 열릴 때까지 한 번
-#   지난 가격(과거 PER 계산용): 한 달 단위로 받아서 한 달에 한 번
+#   지난 가격(과거 PER 계산용)은 여기서 받지 않아요. 4년 치도 안 줘서(2026-12-28 확인) 10년 중간값을 낼 수 없어요.
 FD_HOST = "https://api.financialdatasets.ai"
 
 
@@ -738,11 +738,9 @@ def fd_key():
     return (k or "").strip() or None
 
 
-def _fd_get(url, params=None):
-    if not url.startswith(FD_HOST + "/"):  # 다음 쪽 주소가 다른 곳이면 키를 보내지 않아요
-        raise PriceError("Financial Datasets의 응답이 이상해요.")
+def _fd_get(path, params=None):
     try:
-        r = requests.get(url, params=params, headers={"X-API-KEY": fd_key() or ""}, timeout=20, allow_redirects=False)
+        r = requests.get(FD_HOST + path, params=params, headers={"X-API-KEY": fd_key() or ""}, timeout=20, allow_redirects=False)
     except requests.RequestException:
         raise PriceError("Financial Datasets에 연결하지 못했어요.") from None
     why = {401: "Financial Datasets 키가 틀렸어요. Streamlit Secrets를 확인해 주세요.",
@@ -772,7 +770,7 @@ def price_slot(now=None):
 
 @st.cache_data(ttl=60 * 60 * 24 * 4, show_spinner=False, max_entries=500)
 def _fd_snapshot(sym, slot):
-    x = _fd_get(f"{FD_HOST}/prices/snapshot", {"ticker": sym}).get("snapshot") or {}
+    x = _fd_get("/prices/snapshot", {"ticker": sym}).get("snapshot") or {}
     p = x.get("price")
     if not isnum(p) or p <= 0:
         raise PriceError("Financial Datasets가 가격을 주지 않았어요.")
@@ -781,46 +779,13 @@ def _fd_snapshot(sym, slot):
     return float(p), day
 
 
-@st.cache_data(ttl=60 * 60 * 24 * 31, show_spinner=False, max_entries=200)
-def _fd_months(sym, month):
-    """최근 10년 남짓의 월말 종가. 주는 만큼만 받아요 (회사마다 3년 치만 있을 수 있어요)"""
-    end = dt.date.fromisoformat(month + "-01") - dt.timedelta(days=1)
-    j = _fd_get(f"{FD_HOST}/prices", {"ticker": sym, "interval": "month", "interval_multiplier": 1,
-                                      "start_date": f"{end.year - 11}-01-01", "end_date": end.isoformat()})
-    got = list(j.get("prices") or [])
-    for _ in range(3):
-        if not j.get("next_page_url"):
-            break
-        j = _fd_get(j["next_page_url"])
-        got += j.get("prices") or []
-    s = {}
-    for x in got:
-        if x.get("time") and isnum(x.get("close")) and x["close"] > 0:
-            d = dt.date.fromisoformat(str(x["time"])[:10])
-            # 날짜가 그 달의 첫날로 적혀 와도, 종가는 월말 값이라 월말로 옮겨요
-            s[(d.replace(day=1) + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)] = float(x["close"])
-    return pd.Series(s, dtype="float64").sort_index()
-
-
 @st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
-def _split_events(sym, day):
-    """주식 분할 날짜와 배수. Financial Datasets에는 없어서 Yahoo에 물어요 (가격은 안 써요)"""
-    _, sp = _yahoo_chart(sym)
-    return sp
-
-
-def unsplit(s, splits):
-    """분할 전 가격이 옛날 그대로 적혀 있으면 지금 기준으로 고쳐요. 이미 고쳐진 자료면 그대로 둬요."""
-    s = s.copy()
-    for day, x in splits:
-        d = dt.date.fromisoformat(day)
-        before, after = s[s.index < d], s[s.index >= d]
-        if not len(before) or not len(after) or (after.index[0] - before.index[-1]).days > 40 or x <= 0 or x == 1:
-            continue
-        jump = before.iloc[-1] / after.iloc[0]
-        if abs(math.log(jump / x)) < abs(math.log(jump)):  # 가격 변화가 '그대로'보다 '분할 배수'에 가까우면
-            s[s.index < d] = before / x
-    return s
+def _past(sym, day):
+    """지난 종가와 분할 목록 (과거 10년 PER 계산용). Financial Datasets에는 4년 치도 없어서 이것만 Yahoo에서 받아요."""
+    s, sp = _yahoo_chart(sym)
+    if s is None:
+        raise PriceError("지난 주가를 받아오지 못했어요.")
+    return s, sp
 
 
 def _fd_prices(ticker):
@@ -832,21 +797,12 @@ def _fd_prices(ticker):
         except PriceError as e:
             if "없는 종목" not in str(e) or i or "-" not in sym:
                 raise
-    try:
-        splits = _split_events(sym, kst_today().isoformat())
-    except Exception:
-        splits = []
-    try:
-        s = unsplit(_fd_months(name, f"{day:%Y-%m}"), splits)
-    except PriceError:
-        s = pd.Series(dtype="float64")  # 지난 가격이 없어도 지금 가격은 보여 줘요
-    if len(s):
-        # 결산일이 월말이 아닌 회사도 있어서, 날마다 가장 가까운 월말 가격을 채워 둬요
-        s.index = pd.to_datetime(s.index)
-        s = s.reindex(pd.date_range(s.index[0], s.index[-1]), method="nearest")
-        s = s[s.index < pd.Timestamp(day)]
     now_s = pd.Series([now_p], index=[pd.Timestamp(day)])
-    return (pd.concat([s, now_s]) if len(s) else now_s), splits, "Financial Datasets"
+    try:
+        s, splits = _past(sym, kst_today().isoformat())
+    except Exception:
+        return now_s, [], "Financial Datasets"  # 지난 가격이 없어도 지금 가격은 보여 줘요
+    return pd.concat([s[s.index < pd.Timestamp(day)], now_s]), splits, "Financial Datasets"
 
 
 @st.cache_data(ttl=60 * 30, show_spinner=False)
