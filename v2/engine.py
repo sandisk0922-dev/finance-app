@@ -417,7 +417,7 @@ def portfolio(holds, cash):
     if cw < 0.15:
         al.append(f"현금이 {P(cw)}예요. 15%가 될 때까지 새로 사지 않고 채워요.")
     elif cw > 0.25:
-        al.append(f"현금이 {P(cw)}예요. 매수 가격에 온 회사가 있을 때만 사서 낮춰요. 억지로 사지는 않아요.")
+        al.append(f"현금이 {P(cw)}예요. 살 가격에 온 회사가 있을 때만 사서 낮춰요. 억지로 사지는 않아요.")
     if kr > 0.30:
         al.append(f"한국 주식이 {P(kr)}예요. 30% 이하로 둬야 해요.")
     seen = {}
@@ -427,6 +427,14 @@ def portfolio(holds, cash):
             seen.setdefault(k, []).append(h["ticker"])
     al += [f"{', '.join(v)}: 비슷한 회사({k})를 둘 이상 갖고 있어요. 하나만 담는 게 원칙이에요." for k, v in seen.items() if len(v) > 1]
     return {"ok": True, "total": total, "w": w, "cash": cw, "kr": kr, "alerts": al}
+
+
+def pay(usd, krw, need, rate=None):
+    """달러 need만큼 내고 남는 (달러, 원). 달러를 먼저 쓰고, 모자라면 원을 오늘 환율(rate)로 바꿔 써요. 그래도 모자라면 None"""
+    if need <= usd + 0.005:
+        return max(usd - need, 0.0), krw
+    left = krw - (need - usd) * rate if ok(rate) else -1.0
+    return (0.0, max(left, 0.0)) if left >= -1 and ok(rate) else None
 
 
 def can_buy(price, held_value, cash, total, cap=0.20):

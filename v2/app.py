@@ -177,7 +177,8 @@ def nm(t, name=""):
 # ─────────────────────────────────────────────
 # 내 기록: 이 폰(브라우저) 안에만 저장해요. 서버에는 남지 않아요.
 # ─────────────────────────────────────────────
-EMPTY = {"v": 1, "ans": {}, "list": {}, "hold": [], "cash_usd": 0.0, "cash_krw": 0.0, "log": []}
+EMPTY = {"v": 1, "ans": {}, "list": {}, "hold": [], "cash_usd": 0.0, "cash_krw": 0.0, "log": [],
+         "base": {}, "dep": []}  # base = 처음 투자 자본 {date, usd, krw}, dep = 그 뒤에 넣거나 뺀 돈 [{date, usd, krw}] (뺀 돈은 -)
 _store = components.declare_component("jb_store", path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "store"))
 
 
@@ -578,7 +579,7 @@ def tile_account():
                 f"<div class='s' style='margin-top:8px'>{say}</div>")
     if p["missing"]:
         return "모름", "", f"<div class='s'>{esc(', '.join(p['missing']))}의 값을 못 받았어요</div>"
-    return "$0", "", "<div class='s'>현금과 갖고 있는 주식을 넣어 주세요</div>"
+    return "$0", "", "<div class='s'>처음 한 번만 투자 자본과 산 주식을 넣어요</div>"
 
 
 def page_home():
@@ -1235,7 +1236,7 @@ def step4(t, rec, now):
     hs, cash, p = my_account()
     if not p["ok"]:
         put("<p class='p'>" + (f"{esc(', '.join(p['missing']))}의 값을 받아오지 못해 비중을 계산할 수 없어요." if p["missing"] else
-                               "내 계좌에 현금과 보유 종목을 먼저 넣어 주세요.") + "</p>")
+                               "내 계좌에 투자 자본과 산 주식을 먼저 넣어 주세요.") + "</p>")
         st.button("내 계좌로 가기", on_click=go, args=(ACC,))
         return
     if not ok(now):
@@ -1251,6 +1252,7 @@ def step4(t, rec, now):
         st.info("아직 살 가격보다 비싸서 지금은 사지 않아요. 비중만 미리 본 거예요.")
     elif n:
         st.success("살 가격 아래예요. 한 번에 다 사지 말고 1주씩 2~3번 나눠 사요.")
+    st.button("샀어요, 기록하기", key="bought4", on_click=open_buy, args=(t,), width="stretch")
     group = next((g for g, m in D.PEER_GROUPS.items() if t in m), None)
     same = [h["ticker"] for h in B["hold"] if h["ticker"] != t and (h.get("group") == group if group else False)]
     if same:
@@ -1279,8 +1281,50 @@ def step5(t, held, now, rec):
 # ═════════════════════════════════════════════
 # 구매 목록
 # ═════════════════════════════════════════════
+def open_buy(t):
+    go(LIST)
+    st.session_state["now_buy"] = t
+
+
+def close_buy():
+    st.session_state["now_buy"] = None
+
+
+def buy_form(t, r, p):
+    """구매 목록에서 산 것 적기 → 내 계좌의 주식과 현금이 함께 바뀌어요"""
+    with st.form(f"buy_{t}"):
+        put(f"<p class='p'>증권사 앱에서 {esc(nm(t, r['name']))}를 산 다음 적어 주세요.</p>")
+        c1, c2 = st.columns(2)
+        n = c1.number_input("산 주 수", min_value=0.0, value=1.0, step=1.0)
+        price = c2.number_input("1주 가격 (달러)", min_value=0.0, value=round(p, 2) if ok(p) else None, step=1.0)
+        why = st.text_input("산 이유 한 줄", placeholder=f"비우면 '살 가격 {usd(r['buy'])} 아래에서 삼'")
+        saw = st.toggle("오늘 이 회사 뉴스나 급등락을 봤어요")
+        if st.form_submit_button("내 계좌에 넣기", type="primary", width="stretch"):
+            why = why.strip()
+            if not price or n <= 0:
+                st.error("주 수와 가격을 넣어 주세요.")
+            elif price > r["buy"] and len(why) < 5:
+                st.error(f"살 가격 {usd(r['buy'])}보다 비싸게 샀어요. 산 이유를 5글자 이상 적어 주세요.")
+            else:
+                err = trade("매수", t, n, price, (why or f"살 가격 {usd(r['buy'])} 아래에서 삼") + (" (뉴스·급등락을 본 날)" if saw else ""))
+                if err:
+                    st.error(err)
+                else:
+                    close_buy()
+                    st.rerun()
+    st.button("닫기", key=f"x_{t}", on_click=close_buy, width="stretch")
+
+
+def flash():
+    """방금 바뀐 내용을 한 번만 알려요"""
+    say = st.session_state.pop("flash", None)
+    if say:
+        st.success(say)
+
+
 def page_list():
-    put("<p class='big'>구매 목록</p><p class='p'>살 가격을 기록하고 기다리는 회사예요.</p>")
+    put("<p class='big'>구매 목록</p><p class='p'>살 가격을 기록하고 기다리는 회사예요. 산 다음 '샀어요'를 누르면 내 계좌가 저절로 바뀌어요.</p>")
+    flash()
     if not B["list"]:
         put("<p class='p'>아직 없어요. 회사 보기에서 한 곳씩 확인해 보세요.</p>")
         return
@@ -1296,9 +1340,14 @@ def page_list():
             f"<p class='p {'good' if gap <= 0 else ''}'>{state}</p>")
         if ok(p):
             gauge(p, r["buy"])
-        rows_html([("살 가격", f"{usd(r['buy'])}", ""), ("점수 · 기록한 날", f"{r['score']}점 · {r['date']}", "wait" if old > 100 else "")])
+        rows_html([("살 가격", f"{usd(r['buy'])}", ""), ("점수 · 기록한 날", f"{r['score']}점 · {r['date']}", "wait" if old > 100 else ""),
+                   *[("갖고 있는 주식" + f"<small>평균 산 가격 {usd(h['cost'])}</small>", f"{h['shares']:g}주", "") for h in B["hold"] if h["ticker"] == t]])
         if old > 100:
             st.caption("기록한 지 100일이 넘었어요. 새 분기 실적으로 다시 계산해 보세요.")
+        if st.session_state.get("now_buy") == t:
+            buy_form(t, r, p)
+        else:
+            st.button("샀어요", key=f"buy_{t}_open", type="primary" if gap <= 0 else "secondary", on_click=open_buy, args=(t,), width="stretch")
         with st.container(horizontal=True):
             st.button("다시 보기", key=f"o_{t}", on_click=go, args=(COMP, t), width="stretch")
             st.button("목록에서 빼기", key=f"d_{t}", on_click=drop_list, args=(t,), width="stretch")
@@ -1311,7 +1360,109 @@ def group_of(t):
     return next((g.replace("한국 ", "") for g, m in D.PEER_GROUPS.items() if t in m), "")
 
 
+def set_cash(usd_, krw):
+    B["cash_usd"], B["cash_krw"] = round(usd_, 2), round(krw)
+    renew("cash_usd")
+    renew("cash_krw")
+
+
+def money(u, w):
+    """달러와 원을 함께 적은 글. 0인 쪽은 빼요"""
+    return " + ".join(x for x in (f"{'-' if u < 0 else ''}${abs(u):,.2f}" if u else "", f"{w:,.0f}원" if w else "") if x) or "$0"
+
+
+def put_in():
+    """지금까지 넣은 돈 (달러, 원)"""
+    xs = [B["base"], *B["dep"]]
+    return sum(x.get("usd", 0.0) for x in xs), sum(x.get("krw", 0.0) for x in xs)
+
+
+def hold_form():
+    with st.form("hold", clear_on_submit=True):
+        mk = st.radio("시장", ["미국", "한국"], horizontal=True)
+        code = st.text_input("미국은 티커, 한국은 종목코드 6자리")
+        called = st.text_input("이름 (비워도 돼요)")
+        c1, c2 = st.columns(2)
+        n = c1.number_input("주 수 (0이면 지우기)", min_value=0.0, step=1.0)
+        cost = c2.number_input("산 가격 (1주, 미국은 달러·한국은 원)", min_value=0.0, step=1.0)
+        grp = st.text_input("비슷한 회사끼리 묶을 이름 (비우면 자동)", placeholder="예: 카드·결제")
+        if st.form_submit_button("이 주식 저장", type="primary"):
+            save_hold("KR" if mk == "한국" else "US", code, called, n, cost, grp)
+
+
+def page_setup():
+    """처음 한 번: 투자 자본과 산 주식 → 남은 현금은 저절로 계산해요. 예전에 적어 둔 현금과 주식이 있으면 그대로 채워 놓아요."""
+    spent = sum(h["shares"] * h["cost"] for h in B["hold"])
+    old = st.session_state.setdefault("cap_old", bool(B["hold"] or B["cash_usd"] or B["cash_krw"]))
+    put("<p class='big'>처음 한 번만<br>설정해요</p><p class='p'>" + ("전에 적어 둔 현금과 주식을 그대로 채워 놓았어요. 맞는지 보고 시작하면 돼요. " if old else "")
+        + "다음부터는 새로 넣은 돈만 적으면 돼요. 이 기록은 이 폰에만 저장돼요.</p>")
+    put("<div class='h'>1. 투자 자본</div><p class='p'>지금까지 투자 계좌에 넣은 돈 전부예요. 달러나 원 중 한 칸만 채워도 돼요.</p>")
+    c1, c2 = st.columns(2)
+    with c1:
+        u = remember("number_input", "달러", "cap_usd", float(round(B["cash_usd"] + spent, 2)), min_value=0.0, step=100.0, format="%.2f") or 0.0
+    with c2:
+        w = remember("number_input", "원", "cap_krw", float(B["cash_krw"]), min_value=0.0, step=100000.0, format="%.0f") or 0.0
+    put("<div class='h'>2. 산 주식과 산 가격</div>")
+    if B["hold"]:
+        rows_html([(esc(nm(h["ticker"], h["name"])) + f"<small>{h['shares']:g}주 × {usd(h['cost'])}</small>", usd(h["shares"] * h["cost"]), "") for h in B["hold"]])
+    else:
+        put("<p class='p'>갖고 있는 주식이 없으면 건너뛰어요.</p>")
+    with st.expander("산 주식 넣기 · 고치기", expanded=not B["hold"]):
+        hold_form()
+    put("<div class='h'>3. 남은 현금</div>")
+    k = rate() if spent > u + 0.005 else None
+    left = E.pay(u, w, spent, k)
+    if left is None:
+        st.warning("환율을 받아오지 못해서 계산하지 못했어요. 잠시 뒤 다시 열어 주세요." if w and not k else
+                   f"산 주식 값({usd(spent)})이 투자 자본보다 커요. 투자 자본이나 산 가격을 확인해 주세요.")
+        return
+    rows_html([("투자 자본", money(u, w), ""), ("산 주식 값 빼기", usd(spent), ""), ("남은 현금" + ("<small>원은 오늘 환율로 바꿔 뺐어요</small>" if k else ""), money(*left), "good")])
+    put("<p class='p'>증권사 앱의 현금과 조금 달라도 괜찮아요. 시작한 다음 '실제와 다를 때 고치기'에서 맞출 수 있어요.</p>")
+    if st.button("이대로 시작하기", key="start", type="primary", width="stretch", disabled=u + w <= 0):
+        B["base"], B["dep"] = {"date": today(), "usd": u, "krw": w}, []
+        set_cash(*left)
+        for x in ("cap_usd", "cap_krw"):
+            st.session_state.pop("now_" + x, None)
+        st.session_state["flash"] = "시작할 준비가 됐어요. 이제 새로 넣은 돈만 적으면 돼요."
+        st.rerun()
+
+
+def add_money():
+    """새로 넣거나 뺀 돈만 적기"""
+    put("<div class='h'>새로 넣은 돈</div>")
+    with st.form("dep", clear_on_submit=True):
+        what = st.radio("넣었나요, 뺐나요?", ["넣었어요", "뺐어요"], horizontal=True)
+        cur = st.radio("돈 종류", ["원", "달러"], horizontal=True)
+        n = st.number_input("금액", min_value=0.0, step=1.0, value=None, placeholder="예: 500000")
+        if st.form_submit_button("더하기", type="primary", width="stretch"):
+            v = (n or 0.0) * (1 if what == "넣었어요" else -1)
+            d = {"date": today(), "usd": v if cur == "달러" else 0.0, "krw": v if cur == "원" else 0.0}
+            if not v:
+                st.error("금액을 넣어 주세요.")
+            elif B["cash_usd"] + d["usd"] < 0 or B["cash_krw"] + d["krw"] < 0:
+                st.error(f"뺄 수 있는 현금보다 많아요. 지금 현금은 {money(B['cash_usd'], B['cash_krw'])}이에요.")
+            else:
+                B["dep"].insert(0, d)
+                set_cash(B["cash_usd"] + d["usd"], B["cash_krw"] + d["krw"])
+                st.session_state["flash"] = f"{money(abs(d['usd']), abs(d['krw']))}을 {'더했어요' if v > 0 else '뺐어요'}."
+                st.rerun()
+    with st.expander(f"넣은 돈 기록 ({len(B['dep']) + 1}번)"):
+        rows_html([(d["date"], money(d["usd"], d["krw"]), "") for d in B["dep"]] + [(f"{B['base']['date']} 처음 투자 자본", money(B["base"]["usd"], B["base"]["krw"]), "")])
+        if B["dep"] and st.button("맨 위 기록 취소하기"):
+            d = B["dep"][0]
+            if B["cash_usd"] - d["usd"] < -0.005 or B["cash_krw"] - d["krw"] < -1:
+                st.error("이미 그 돈으로 주식을 사서 취소할 수 없어요. 산 기록을 먼저 취소해 주세요.")
+            else:
+                B["dep"].pop(0)
+                set_cash(max(0.0, B["cash_usd"] - d["usd"]), max(0.0, B["cash_krw"] - d["krw"]))
+                st.rerun()
+
+
 def page_account():
+    if not B["base"]:
+        page_setup()
+        return
+    flash()
     hs, cash, p = my_account()
     sigs = {h["ticker"]: (None, "한국 주식의 매도 기준은 한국판 문서를 따라요.") if h["market"] == "KR" else
             E.sell_signal(h["price"], iv_of(h["ticker"]), h["shares"], h.get("broken")) for h in hs}
@@ -1319,7 +1470,6 @@ def page_account():
         put(f"<div class='co' style='margin-top:.6rem'>내 계좌</div><div class='price m'>${p['total']:,.0f}</div><p class='won'>{won(p['total'])}</p>")
     else:
         put("<p class='big'>내 계좌</p>")
-        put("<p class='p'>현금과 갖고 있는 주식을 넣으면 비중을 계산해요. 이 기록은 이 폰에만 저장돼요.</p>" if not p["missing"] else "")
         if p["missing"]:
             st.warning(f"{', '.join(p['missing'])}의 값을 받아오지 못해서 비중을 계산하지 못했어요.")
     sell = [nm(h["ticker"], h["name"]) for h in hs if "팔기" in str(sigs[h["ticker"]][0])]
@@ -1345,27 +1495,42 @@ def page_account():
             f"<div class='more'>{h['shares']:g}주 · 산 가격 {usd(h['cost'])} · 지금 {usd(h['price'])}<br><b class='{'bad' if s and '팔기' in s else ''}'>{s or '가격 기준 없음'}</b> {esc(why)}</div></details>")
     if p["ok"] and p["kr"] > 0:
         rows_html([("한국 주식 (30% 이하)", pc(p["kr"]), "" if p["kr"] <= .3 else "bad")])
-    put("<div class='h'>현금 고치기</div>")
+    u, w = put_in()
+    k = rate() if w else 1.0
+    gain = p["total"] - u - w / k if p["ok"] and k else None
+    rows_html([("현금", money(B["cash_usd"], B["cash_krw"]), ""), ("지금까지 넣은 돈", money(u, w), ""),
+               *([("번 돈" if gain >= 0 else "잃은 돈", f"{usd(abs(gain))} ({pc(gain / (u + w / k), True)})", "good" if gain >= 0 else "bad")] if ok(gain) and u + w / k > 0 else [])])
+    put("<p class='p'>주식을 샀으면 구매 목록에서 '샀어요'를 눌러 주세요. 여기 주식과 현금이 저절로 바뀌어요. 팔았으면 기록 화면에 적어요.</p>")
     c1, c2 = st.columns(2)
-    for col, k, lab, step in ((c1, "cash_usd", "달러", 100.0), (c2, "cash_krw", "원", 10000.0)):
-        with col:
-            widget("number_input", lab, k, float(B[k]), lambda v, k=k: B.update({k: float(v or 0)}), min_value=0.0, step=step,
-                   format="%.0f" if k == "cash_krw" else "%.2f")
-    with st.expander("이미 갖고 있는 주식 넣기 · 고치기", expanded=not B["hold"]):
-        with st.form("hold", clear_on_submit=True):
-            mk = st.radio("시장", ["미국", "한국"], horizontal=True)
-            code = st.text_input("미국은 티커, 한국은 종목코드 6자리")
-            called = st.text_input("이름 (비워도 돼요)")
-            c1, c2 = st.columns(2)
-            n = c1.number_input("주 수 (0이면 지우기)", min_value=0.0, step=1.0)
-            cost = c2.number_input("산 가격 (1주, 미국은 달러·한국은 원)", min_value=0.0, step=1.0)
-            grp = st.text_input("비슷한 회사끼리 묶을 이름 (비우면 자동)", placeholder="예: 카드·결제")
-            if st.form_submit_button("저장", type="primary"):
-                save_hold("KR" if mk == "한국" else "US", code, called, n, cost, grp)
+    c1.button("구매 목록", key="to_list", on_click=go, args=(LIST,), width="stretch")
+    c2.button("판 것 적기", key="to_log", on_click=sell_page, width="stretch")
+    add_money()
+    with st.expander("실제와 다를 때 고치기"):
+        put("<p class='p'>배당, 수수료, 환전 때문에 증권사 앱과 다르면 여기서 맞춰요. 넣은 돈 기록은 바뀌지 않아요.</p>")
+        c1, c2 = st.columns(2)
+        for col, k, lab, step in ((c1, "cash_usd", "현금 (달러)", 100.0), (c2, "cash_krw", "현금 (원)", 10000.0)):
+            with col:
+                widget("number_input", lab, k, float(B[k]), lambda v, k=k: B.update({k: float(v or 0)}), min_value=0.0, step=step,
+                       format="%.0f" if k == "cash_krw" else "%.2f")
+        c1, c2 = st.columns(2)
+        for col, k, lab, step in ((c1, "usd", "처음 투자 자본 (달러)", 100.0), (c2, "krw", "처음 투자 자본 (원)", 10000.0)):
+            with col:
+                widget("number_input", lab, f"base_{k}", float(B["base"][k]), lambda v, k=k: B["base"].update({k: float(v or 0)}), min_value=0.0, step=step,
+                       format="%.0f" if k == "krw" else "%.2f")
+        put("<p class='p'>주식을 여기서 고치면 현금은 바뀌지 않아요.</p>")
+        hold_form()
+
+
+def sell_page():
+    go(LOG)
+    st.session_state["now_side"] = "매도"
 
 
 def save_hold(market, code, name, n, cost, grp):
     t = code.strip().upper().replace(".", "-")
+    if n > 0 and not cost and not any(h["ticker"] == t and h["cost"] for h in B["hold"]):
+        st.error("산 가격을 넣어 주세요. 남은 현금을 계산하는 데 필요해요.")
+        return
     if market == "KR":
         if not (len(t) == 6 and t.isdigit()):
             st.error("한국 주식은 종목코드 6자리로 넣어 주세요. 예: 005930")
@@ -1400,9 +1565,14 @@ def trade(side, t, n, price, why):
     """일지에 적고 보유 주식과 달러 현금도 함께 고쳐요. 문제가 있으면 이유를 돌려줘요."""
     h = next((x for x in B["hold"] if x["ticker"] == t), None)
     rec, flags = B["list"].get(t), []
+    before = dict(h) if h else None
+    u0, w0 = B["cash_usd"], B["cash_krw"]
     if side == "매수":
-        if n * price > B["cash_usd"] + 1e-6:
-            return f"달러 현금이 ${B['cash_usd']:,.2f}뿐이에요. 내 계좌에서 현금을 먼저 맞춰 주세요."
+        if not B["base"]:
+            return "내 계좌에서 처음 설정을 먼저 해 주세요. 투자 자본을 알아야 현금이 저절로 바뀌어요."
+        left = E.pay(u0, w0, n * price, rate() if n * price > u0 + 0.005 else None)
+        if left is None:
+            return f"현금이 {money(u0, w0)}뿐이에요. 새로 넣은 돈이 있으면 내 계좌에 먼저 적어 주세요."
         if not rec:
             flags.append("구매 목록에 없는 회사")
         elif price > rec["buy"]:
@@ -1411,12 +1581,15 @@ def trade(side, t, n, price, why):
             h["cost"] = (h["cost"] * h["shares"] + price * n) / (h["shares"] + n)
             h["shares"] += n
         else:
-            r = D._us_row(t)
+            try:
+                r = D._us_row(t)
+            except Exception:
+                return "회사 목록을 받아오지 못해서 기록하지 않았어요. 잠시 뒤 다시 해 주세요."
             if r is None:
                 return f"'{t}' 티커를 찾지 못했어요."
             B["hold"].append({"ticker": t, "market": "US", "name": str(r["name"]), "shares": n, "cost": price, "group": group_of(t),
                               "broken": False, "iv": rec["iv"] if rec else None})
-        B["cash_usd"] -= n * price
+        set_cash(*left)
     else:
         if not h or h["shares"] < n:
             return f"{t}은(는) {h['shares'] if h else 0:g}주만 갖고 있어요."
@@ -1428,21 +1601,40 @@ def trade(side, t, n, price, why):
         elif sig == "절반 팔기" and n > -(-h["shares"] // 2):
             flags.append("절반보다 많이 팜")
         h["shares"] -= n
-        B["cash_usd"] += n * price
+        set_cash(u0 + n * price, w0)
         if h["shares"] <= 0:
             B["hold"].remove(h)
-    renew("cash_usd")
-    B["log"].insert(0, {"date": today(), "side": side, "ticker": t, "n": n, "price": price, "why": why, "flags": flags})
+    B["log"].insert(0, {"date": today(), "side": side, "ticker": t, "n": n, "price": price, "why": why, "flags": flags,
+                       "back": {"usd": u0 - B["cash_usd"], "krw": w0 - B["cash_krw"], "hold": before,
+                                "now": next((x["shares"] for x in B["hold"] if x["ticker"] == t), 0.0)}})
+    st.session_state["flash"] = f"{nm(t)} {n:g}주를 {'산' if side == '매수' else '판'} 것을 내 계좌에 넣었어요. 남은 현금은 {money(B['cash_usd'], B['cash_krw'])}이에요."
     return None
+
+
+def undo_trade():
+    """맨 위 기록을 없던 일로: 주식과 현금을 되돌려요. 그 뒤에 주식을 손으로 고쳤으면 하지 않아요."""
+    x = B["log"][0]
+    b, t = x["back"], x["ticker"]
+    now = next((h["shares"] for h in B["hold"] if h["ticker"] == t), 0.0)
+    if abs(now - b["now"]) > 1e-9 or B["cash_usd"] + b["usd"] < -0.005 or B["cash_krw"] + b["krw"] < -1:
+        st.session_state["flash_bad"] = "이 기록 뒤에 주식이나 현금이 바뀌어서 취소할 수 없어요. 내 계좌의 '실제와 다를 때 고치기'에서 맞춰 주세요."
+        return
+    B["hold"] = [h for h in B["hold"] if h["ticker"] != t] + ([b["hold"]] if b["hold"] else [])
+    set_cash(max(0.0, B["cash_usd"] + b["usd"]), max(0.0, B["cash_krw"] + b["krw"]))
+    B["log"].pop(0)
+    st.session_state["flash"] = "기록을 취소하고 주식과 현금을 되돌렸어요."
 
 
 def page_log():
     put("<p class='big'>기록</p><p class='p'>사고판 다음, 이유를 한 줄 적어요. 실제 주문은 증권사 앱에서 해요.</p>")
+    flash()
+    if st.session_state.get("flash_bad"):
+        st.error(st.session_state.pop("flash_bad"))
     saw = st.pills("오늘 이 회사 뉴스나 급등락을 봤나요?", ["아니요", "네, 봤어요"], key="saw")
     if saw == "네, 봤어요":
         st.warning("오늘은 결정하지 않는 날이에요. 최소 하루 지나고 다시 생각해요.")
     with st.form("trade"):
-        side = st.radio("무엇을 했나요?", ["매수", "매도"], horizontal=True)
+        side = st.radio("무엇을 했나요?", ["매수", "매도"], index=int(st.session_state.get("now_side") == "매도"), horizontal=True)
         t = st.text_input("미국 티커", placeholder="예: V")
         c1, c2 = st.columns(2)
         n = c1.number_input("주 수", min_value=0.0, value=1.0, step=1.0)
@@ -1462,7 +1654,10 @@ def page_log():
                 if err:
                     st.error(err)
                 else:
-                    st.success("기록했어요. 내 계좌에도 반영했어요.")
+                    st.session_state["now_side"] = None
+                    st.rerun()
+    if B["log"] and B["log"][0].get("back"):
+        st.button("맨 위 기록 취소하기", on_click=undo_trade, width="stretch")
     for x in B["log"]:
         put(f"<div class='rows' style='margin:.5rem 0'><div class='row'><span>{x['date']} · {esc(x['ticker'])} {x['side']}</span>"
             f"<span class='r'>{x['n']:g}주 · {usd(x['price'])}</span></div></div><p class='p'>{esc(x['why'])}</p>"
@@ -1478,8 +1673,10 @@ def page_log():
             if b is None:
                 st.error("백업 내용을 읽지 못했어요. 지금 기록은 그대로예요.")
             else:
-                for k in ["cash_usd", "cash_krw"] + [f"{t}|{k}" for x in (B, b) for t, a in x["ans"].items() for k in a]:
+                for k in ["cash_usd", "cash_krw", "base_usd", "base_krw", "cap_usd", "cap_krw"] + [f"{t}|{k}" for x in (B, b) for t, a in x["ans"].items() for k in a]:
                     renew(k)
+                for k in ("now_cap_usd", "now_cap_krw", "cap_old", "now_buy"):
+                    st.session_state.pop(k, None)
                 st.session_state["book"] = b
                 st.rerun()
 
