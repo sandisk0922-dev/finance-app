@@ -6,12 +6,15 @@
 뒷부분(load_us 아래)이 5대원칙 계산에 필요한 '10년 표'를 만드는 새 부분이에요.
 """
 import datetime as dt
+import email.utils
 import io
 import json
 import math
 import os
 import re
 import time
+import urllib.parse
+import xml.etree.ElementTree as ET
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 
@@ -121,19 +124,19 @@ def points(facts, concepts, unit="USD", tax="us-gaap"):
     return out
 
 
-def quarterly(pts):
-    """3개월 값을 만들어요. 누적값(6·9·12개월)끼리 빼서 빈 분기도 채워요."""
+def quarterly(pts, longest=100):
+    """3개월 값을 만들어요. 누적값(6·9·12개월)끼리 빼서 빈 분기도 채워요. longest = 분기 하나로 볼 가장 긴 날수"""
     q, by_start = {}, defaultdict(list)
     for (s, e), v in pts.items():
         if s is None:
             continue
-        if 80 <= (e - s).days <= 100:
+        if 80 <= (e - s).days <= longest:
             q[e] = v
         by_start[s].append((e, v))
     for s, lst in by_start.items():
         lst.sort()
         for (e1, v1), (e2, v2) in zip(lst, lst[1:]):
-            if 80 <= (e2 - e1).days <= 100 and e2 not in q:
+            if 80 <= (e2 - e1).days <= longest and e2 not in q:
                 q[e2] = v2 - v1
     return pd.Series(q, dtype="float64").sort_index()
 
@@ -175,8 +178,11 @@ def _naver(code):
                      dtype="float64").sort_index()
 
 
+KST = dt.timezone(dt.timedelta(hours=9))
+
+
 def kst_today():
-    return dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
+    return dt.datetime.now(KST).date()
 
 
 @st.cache_data(ttl=60 * 60 * 3, show_spinner=False)
@@ -683,7 +689,8 @@ def load_us(cik, ticker, name):
     if not t:
         gaap = facts.get("facts", {})
         why = ("이 회사는 국제회계기준(IFRS)이나 달러가 아닌 돈으로 보고해서 아직 자동으로 읽지 못해요."
-               if "ifrs-full" in gaap or "us-gaap" in gaap else "연간 실적 자료가 아직 없어요.")
+               if not points(facts, FLOW10["ni"]) and ("ifrs-full" in gaap or "us-gaap" in gaap) else
+               "연간 보고서가 아직 없어서 10년 시험을 할 수 없어요. 막 상장한 회사일 수 있어요.")
         return {"ok": False, "msg": why}
     sub = get_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json") or {}
     # 희석 주식 수도 주당순이익도 종류별로만 적는 회사(비자 등)는 shares_now가 비어요.
@@ -691,6 +698,135 @@ def load_us(cik, ticker, name):
     sic = str(sub.get("sic") or "")
     return dict(t, ok=True, ticker=ticker, name=name, cik=cik, sic=sic, industry=sub.get("sicDescription") or "",
                 exchanges=list(dict.fromkeys(x for x in (sub.get("exchanges") or []) if x)), kind=guess_kind(sic), hint=sic_hint(sic, t["rows"]))
+
+
+# ─── 분기 실적 ───
+@st.cache_data(ttl=60 * 60 * 12, show_spinner=False)
+def load_quarters(cik, n=8):
+    """최근 n분기 (오래된 것부터). 줄마다 매출·영업이익·순이익·잉여현금흐름과 1년 전 같은 분기의 매출·순이익이 있어요.
+    코스트코·펩시코처럼 한 분기가 16~17주인 회사도 있어서 125일까지 분기로 봐요."""
+    facts = get_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
+    if not facts:
+        return []
+    q = {k: quarterly(points(facts, FLOW10[k]), 125) for k in ("rev", "op", "ni", "ocf", "capex", "pretax", "interest")}
+    ends = sorted(set(q["rev"].index) | set(q["ni"].index))
+    ends = [d for i, d in enumerate(ends) if i == len(ends) - 1 or (ends[i + 1] - d).days > 20]
+    if not ends:
+        return []
+    ends = [d for d in ends if (ends[-1] - d).days <= 95 * n][-n:]
+    rows = [{"end": d, **{k: val_at(s, d, 10) for k, s in q.items()}} for d in ends]
+    if any(isnum(r["op"]) for r in rows):  # 몇 분기만 빈 회사는 어림값을 섞지 않고 비워 둬요
+        for r in rows:
+            r["pretax"] = None
+    for r in rows:
+        finish_row(r)
+        ago = r["end"] - dt.timedelta(days=364)
+        r["rev_ago"], r["ni_ago"] = val_at(q["rev"], ago, 20), val_at(q["ni"], ago, 20)
+    return rows
+
+
+# ─── 뉴스와 공시 ───
+NEWS_TOPICS = {
+    "정치·정책": {"ko": "정부 OR 정책 OR 규제 OR 관세 OR 의회 OR 제재 OR 수출통제 OR 트럼프",
+                "en": "government OR policy OR regulation OR tariff OR Congress OR sanctions OR \"export controls\" OR Trump"},
+    "안전·위험": {"ko": "소송 OR 조사 OR 사고 OR 해킹 OR 장애 OR 리콜 OR 공매도 OR 경고 OR 위험",
+                "en": "lawsuit OR investigation OR probe OR outage OR breach OR recall OR \"short seller\" OR warning OR risk"},
+    "실적·사업": {"ko": "실적 OR 매출 OR 계약 OR 수주 OR 인수",
+                "en": "earnings OR revenue OR contract OR deal OR acquisition"},
+}
+# 한글 이름이 다른 뜻으로 더 많이 쓰이는 회사 (비자 = 여행 비자, 타깃 = 목표, 블록 = 벽돌)
+KO_VAGUE = {"V", "TGT", "XYZ", "ZM", "SNAP", "DE", "DOW", "DELL", "BE", "LI", "LOW", "MET", "C", "CB", "NET", "TEAM"}
+# 뉴스에서 부르는 이름이 SEC 이름이나 우리 한글 이름과 다른 회사
+KO_NEWS = {"JPM": "JP모건", "BRK-B": "버크셔", "BRK-A": "버크셔", "SPCX": "스페이스X"}
+EN_NEWS = {"COST": "Costco", "JPM": "JPMorgan", "GOOGL": "Google", "GOOG": "Google", "AMZN": "Amazon", "DIS": "Disney", "KO": "Coca-Cola",
+           "XOM": "Exxon", "LLY": "Eli Lilly", "UNH": "UnitedHealth", "MCD": "McDonald's", "SPCX": "SpaceX", "META": "Meta", "V": "Visa",
+           "PG": "Procter & Gamble", "GS": "Goldman Sachs", "TSM": "TSMC", "XYZ": "Block Inc", "JNJ": "Johnson & Johnson", "BAC": "Bank of America"}
+# 티커가 흔한 영어 단어라 검색어로 못 쓰는 것 (COST = 비용)
+WORD_TICKERS = {"COST", "NOW", "LOW", "ALL", "KEY", "CAT", "CAR", "NET", "TEAM", "SNAP", "OPEN", "BILL", "PLAY", "FAST", "HOOD", "COIN",
+                "APP", "ARM", "HAS", "WELL", "POOL", "RUN", "BIG", "REAL", "ROOT", "SPOT", "SHOP", "MET", "PEP", "GAP", "EAT", "PATH", "TAP", "ICE"}
+FORM_KO = {"10-K": "1년 사업보고서", "10-Q": "분기 보고서", "8-K": "중요 사건 알림", "10-K/A": "사업보고서 수정",
+           "10-Q/A": "분기보고서 수정", "S-1": "상장 신청서", "S-3": "주식·채권 발행 준비", "S-3ASR": "주식·채권 발행 준비",
+           "424B5": "주식·채권 발행 확정", "DEF 14A": "주주총회 안내", "20-F": "1년 사업보고서 (해외 회사)",
+           "40-F": "1년 사업보고서 (캐나다 회사)", "6-K": "새 소식 알림 (해외 회사)"}
+ITEM_KO = {"1.01": "중요한 계약 체결", "1.02": "중요한 계약 종료", "2.01": "인수 완료", "2.02": "실적 발표",
+           "2.03": "새 빚 발생", "2.05": "구조조정", "2.06": "자산 가치 하락", "3.02": "새 주식 발행",
+           "5.02": "임원 변경", "5.03": "정관 변경", "5.07": "주주총회 결과", "7.01": "발표 자료", "8.01": "기타 중요 소식"}
+
+
+def news_query(ticker, name, ko, topic, lang, start=None, end=None):
+    """구글 뉴스 검색어. start~end(끝 날짜는 빼요)가 없으면 최근 30일이에요."""
+    clean = re.sub(r"/[A-Za-z]+/?\s*$", "", name).split(",")[0].replace('"', "").strip()
+    while True:
+        cut = re.sub(r"[\s.&]+(inc|incorporated|corp|corporation|co|company|ltd|limited|plc|holdings?|group|n\.?v|s\.?a|ag|se)\.?$", "", clean, flags=re.I)
+        if cut == clean:
+            break
+        clean = cut
+    clean, ko = EN_NEWS.get(ticker, clean), KO_NEWS.get(ticker, ko)
+    words = [f'"{clean}"'] if clean else []
+    if lang == "ko" and ko:
+        # 뜻이 여럿인 이름은 '비자 주가'처럼 묶어서만 찾아요
+        words = [f'"{ko} 주가"', f'"{ko} 실적"'] if ticker in KO_VAGUE else [f'"{ko}"'] + words
+    if len(ticker) >= 3 and ticker not in WORD_TICKERS:  # V, T 같은 짧은 티커는 아무 글에나 걸려요
+        words.append(ticker.replace("-", "."))
+    q = "(" + " OR ".join(words or [ticker]) + ")"
+    if topic in NEWS_TOPICS:
+        q += f" ({NEWS_TOPICS[topic][lang]})"
+    return q + (f" after:{start - dt.timedelta(days=1):%Y-%m-%d} before:{end:%Y-%m-%d}" if start else " when:30d")
+
+
+def web_link(url):
+    """http(s) 주소만 링크로 써요"""
+    return url if str(url).startswith(("https://", "http://")) else None
+
+
+def read_news(text):
+    """뉴스 RSS 글 → [{title, link, src, when}] 최신순"""
+    items = []
+    for it in ET.fromstring(text).iter("item"):
+        title, src = (it.findtext("title") or "").strip(), (it.findtext("source") or "").strip()
+        if src and title.endswith(" - " + src):
+            title = title[: -len(src) - 3]
+        try:
+            when = email.utils.parsedate_to_datetime(it.findtext("pubDate"))
+            when = when if when.tzinfo else when.replace(tzinfo=dt.timezone.utc)
+        except (TypeError, ValueError):
+            when = None
+        link = web_link((it.findtext("link") or "").strip())
+        if title and link:
+            items.append({"title": title, "link": link, "src": src, "when": when})
+    return sorted(items, key=lambda x: x["when"] or dt.datetime.min.replace(tzinfo=dt.timezone.utc), reverse=True)
+
+
+@st.cache_data(ttl=60 * 20, show_spinner=False)
+def fetch_news(query, lang):
+    if TEST_DIR:
+        p = _test_file("news.xml")
+        if not p:
+            raise RuntimeError("시험용 뉴스가 없어요")
+        with open(p, encoding="utf-8") as f:
+            return read_news(f.read())
+    hl, gl, ceid = {"ko": ("ko", "KR", "KR:ko"), "en": ("en-US", "US", "US:en")}[lang]
+    r = requests.get("https://news.google.com/rss/search?" + urllib.parse.urlencode({"q": query, "hl": hl, "gl": gl, "ceid": ceid}),
+                     headers=WEB_HEADERS, timeout=12)
+    r.raise_for_status()
+    return read_news(r.text)
+
+
+def load_filings(cik, n=10):
+    """최근 공시 n개 [{form, name, day, what, url}]"""
+    sub = get_json(f"https://data.sec.gov/submissions/CIK{cik:010d}.json") or {}
+    r = (sub.get("filings") or {}).get("recent") or {}
+    keys = ("form", "filingDate", "accessionNumber", "primaryDocument", "items")
+    out = []
+    for form, day, acc, doc, items in zip(*(r.get(k) or [""] * len(r.get("form") or []) for k in keys)):
+        if form not in FORM_KO:
+            continue
+        what = [ITEM_KO.get(i.strip(), "") for i in str(items or "").split(",")] if form == "8-K" else []
+        out.append({"form": form, "name": FORM_KO[form], "day": day, "what": ", ".join(x for x in what if x),
+                    "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{doc or ''}"})
+        if len(out) == n:
+            break
+    return out
 
 
 # ─── 주가 ───

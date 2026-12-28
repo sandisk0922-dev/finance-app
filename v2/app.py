@@ -20,7 +20,6 @@ import data as D
 import engine as E
 
 st.set_page_config(page_title="5대원칙", page_icon="📏", layout="centered", initial_sidebar_state="collapsed")
-OLD_APP = "https://jb-finance.streamlit.app/"
 esc = html.escape
 ok = E.ok
 
@@ -106,6 +105,13 @@ details.it summary::-webkit-details-marker { display: none; }
 .step i { flex: none; width: 30px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-style: normal; font-size: .95rem; font-weight: 700; background: var(--soft); color: var(--sub); }
 .step span { flex: 1; } .step b { font-weight: 600; text-align: right; }
 .step.done i { background: var(--tint); color: var(--main); } .step.now i { background: var(--main); color: var(--on); } .step.now { font-weight: 700; } .step.later { color: var(--sub); }
+/* 분기 막대와 뉴스 */
+.qs { display: block; width: 100%; margin: .3rem 0 .8rem; } .qs text { font-size: 11.5px; fill: var(--sub); text-anchor: middle; font-variant-numeric: tabular-nums; }
+.qs text.on { fill: var(--ink); font-weight: 700; } .qs rect { fill: var(--main); opacity: .38; } .qs rect.on { opacity: 1; } .qs rect.neg { fill: var(--bad); }
+.qs line { stroke: var(--line); stroke-width: 1; }
+.stMarkdown a.news { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); color: var(--ink) !important; text-decoration: none !important;
+  font-size: 1.05rem; font-weight: 500; line-height: 1.45; word-break: keep-all; overflow-wrap: anywhere; }
+.news small { display: block; font-size: .875rem; font-weight: 400; color: var(--sub); margin-top: 3px; }
 .stElementContainer:has(> .stMarkdown style) { display: none; }
 .st-key-store { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden; opacity: 0; }
 </style>
@@ -657,7 +663,14 @@ def page_company():
         st.error("SEC 자료를 받아오지 못했어요. 잠시 뒤 다시 해 주세요.")
         return
     if not c["ok"]:
-        st.warning(f"{t}: {c['msg']}")
+        who = {"cik": int(row["cik"]), "name": str(row["name"])}
+        if step in EXTRA:
+            back(nm(t, who["name"]), to_step, None)
+            EXTRA[step][1](t, who)
+        else:
+            st.warning(f"{t}: {c['msg']}")
+            for k in EXTRA:
+                tap_extra(k)
         return
     B["ans"].setdefault(t, {})
     a = B["ans"][t]
@@ -667,6 +680,10 @@ def page_company():
         if step is not None:
             st.session_state["now_step"] = step = None
             st.rerun()
+    if step in EXTRA:  # 주가를 쓰지 않는 화면이라, 유료 주가를 묻기 전에 먼저 그려요
+        back(nm(t, c["name"]), to_step, None)
+        EXTRA[step][1](t, c)
+        return
     g1, g1_left, listed = gate1(t, c)
     j = judge(t, c)
     v2 = j["v"]
@@ -743,7 +760,152 @@ def page_company():
         say = "탈락한 이유 보기"
     put("<div style='height:.6rem'></div>")
     st.button(say, key="cta", type="primary", width="stretch", on_click=to_step, args=(cur,))
-    st.link_button("분기 실적·뉴스는 지금 쓰는 앱에서 보기", f"{OLD_APP}?q={t}", width="stretch")
+    put("<div class='h' style='margin-top:1.6rem'>더 알아보기</div>")
+    for k in EXTRA:
+        tap_extra(k)
+
+
+# ─── 분기 실적 ───
+def eok(v):
+    """1억 달러 단위 숫자 (단위 글은 따로 붙여요)"""
+    if not ok(v):
+        return "모름"
+    x = v / 1e8
+    return f"{x:,.0f}" if abs(x) >= 100 else f"{x:,.1f}" if abs(x) >= 1 else f"{x:,.2f}"
+
+
+def bars(name, ends, vals, fmt):
+    """분기 막대. 마지막 분기만 진하게, 손실은 0 아래로 그려요."""
+    got = [v for v in vals if ok(v)]
+    if not got:
+        put("<p class='p'>공시에 이 숫자가 없어요.</p>")
+        return
+    hi, lo, w = max(got + [0]), min(got + [0]), 350 / len(vals)
+    y = lambda v: 18 + (hi - v) / ((hi - lo) or 1) * 100  # noqa: E731
+    out = ""
+    for i, (d, v) in enumerate(zip(ends, vals)):
+        x, on = i * w + w / 2, "on" if i == len(vals) - 1 else ""
+        if ok(v):
+            out += (f"<rect class='{on} {'neg' if v < 0 else ''}' x='{x - 13:.1f}' y='{min(y(v), y(0)):.1f}' width='26' height='{max(1, abs(y(v) - y(0))):.1f}' rx='2'/>"
+                    f"<text class='{on}' x='{x:.1f}' y='{y(v) - 5 if v >= 0 else y(v) + 13:.1f}'>{fmt(v)}</text>")
+        else:
+            out += f"<text x='{x:.1f}' y='{y(0) - 5:.1f}'>모름</text>"
+        out += f"<text class='{on}' x='{x:.1f}' y='152'>{d:%y}.{d.month}</text>"
+    say = ", ".join(f"{d.year}년 {d.month}월 {fmt(v) if ok(v) else '모름'}" for d, v in zip(ends, vals))
+    put(f"<svg class='qs' viewBox='0 0 350 156' role='img' aria-label='{name}: {say}'><line x1='0' x2='350' y1='{y(0):.1f}' y2='{y(0):.1f}'/>{out}</svg>")
+
+
+def versus(now, ago):
+    """1년 전 같은 분기와 비교한 글과 색. 적자가 끼면 몇 %인지 말하지 않아요."""
+    if not ok(now) or not ok(ago):
+        return "1년 전 자료 없음", "dim"
+    if ago <= 0 or now <= 0:
+        return ("흑자로 바뀜", "good") if now > 0 else ("적자로 바뀜", "bad") if ago > 0 else ("계속 적자", "bad")
+    g = now / ago - 1
+    return ("1년 전과 비슷", "") if abs(g) < .005 else (f"1년 전보다 {abs(g) * 100:,.0f}% {'늘었어요' if g > 0 else '줄었어요'}", "good" if g > 0 else "bad")
+
+
+def page_quarter(t, c):
+    try:
+        with st.spinner("분기 실적을 읽는 중이에요."):
+            qs = D.load_quarters(c["cik"])
+    except Exception:
+        st.error("SEC 자료를 받아오지 못했어요. 잠시 뒤 다시 해 주세요.")
+        return
+    if not qs:
+        put("<p class='big'>분기 실적이 없어요</p><p class='p'>해외 회사는 1년에 한 번만 자세한 숫자를 내기도 해요. '뉴스와 공시'에서 회사가 낸 글을 볼 수 있어요.</p>")
+        return
+    n, ends = qs[-1], [q["end"] for q in qs]
+    say, cls = versus(n["rev"], n["rev_ago"])
+    head = {"good": "매출이 늘었어요", "bad": "매출이 줄었어요", "": "매출이 비슷해요"}.get(cls, "최근 분기 실적이에요") if ok(n["rev"]) and n["rev"] > 0 else "최근 분기 실적이에요"
+    put(f"<p class='big'>{head}</p><p class='p'>{n['end'].year}년 {n['end'].month}월에 끝난 분기예요. 한 분기는 3개월쯤이에요.</p>")
+    ni_say, ni_cls = versus(n["ni"], n["ni_ago"])
+    unit = lambda v: f"{eok(v)}억 달러" if ok(v) else "모름"  # noqa: E731
+    rows_html([(f"매출<small class='{cls}'>{say}</small>", unit(n["rev"]), ""), (f"순이익<small class='{ni_cls}'>{ni_say}</small>", unit(n["ni"]), "")])
+    est = any(q["op_est"] for q in qs)
+    margin = [q["op"] / q["rev"] if ok(q["op"]) and ok(q["rev"]) and q["rev"] > 0 else None for q in qs]
+    put("<div class='h'>매출</div><p class='p'>단위: 억 달러</p>")
+    bars("매출, 억 달러", ends, [q["rev"] for q in qs], eok)
+    put(f"<div class='h'>영업이익률{' (어림값)' if est else ''}</div><p class='p'>100원어치 팔아서 본업으로 몇 원을 남겼는지예요.</p>")
+    bars("영업이익률", ends, margin, lambda v: f"{v * 100:,.0f}%")
+    if est:
+        put("<p class='p'>이 회사는 영업이익을 따로 적지 않아서, 세금 내기 전 이익에 이자를 더해 어림했어요. 투자로 번 돈이 섞여 있을 수 있어요.</p>")
+    put("<div class='h'>순이익</div><p class='p'>단위: 억 달러</p>")
+    bars("순이익, 억 달러", ends, [q["ni"] for q in qs], eok)
+    put("<div class='h'>분기마다 자세히</div>")
+    for q, m in list(zip(qs, margin))[::-1]:
+        v, k = versus(q["rev"], q["rev_ago"])
+        inner = "".join(f"<div class='row' style='min-height:36px;font-size:1rem'><span>{a}</span><span class='r'>{b}</span></div>" for a, b in
+                        (("매출", unit(q["rev"])), ("영업이익", unit(q["op"])), ("영업이익률", pc(m)), ("순이익", unit(q["ni"])), ("잉여현금흐름", unit(q["fcf"]))))
+        put(f"<details class='it'><summary><div class='top'><span>{q['end'].year}년 {q['end'].month}월<small class='{k}'>매출 {v}</small></span><b>{unit(q['rev'])}</b></div></summary>"
+            f"<div class='more'>{inner}</div></details>")
+    put("<p class='p'>회사는 마지막 분기를 따로 내지 않아서, 1년 값에서 앞의 세 분기를 빼서 구했어요. 선물이 많이 팔리는 연말처럼 계절을 타는 회사가 많으니 "
+        "바로 앞 분기보다 1년 전 같은 분기와 비교하는 게 좋아요. 출처: SEC</p>")
+
+
+# ─── 뉴스와 공시 ───
+def news_list(query, lang):
+    """뉴스 받기. 실패하면 2분 동안은 다시 묻지 않아요."""
+    bad = st.session_state.setdefault("news_fail", {})
+    if time.time() - bad.get((query, lang), 0) < 120:
+        return None
+    try:
+        with st.spinner("뉴스를 찾는 중이에요."):
+            return D.fetch_news(query, lang)
+    except Exception:
+        bad[(query, lang)] = time.time()
+        return None
+
+
+def link_html(url, title, small):
+    return f"<a class='news' href='{esc(url)}' target='_blank' rel='noopener noreferrer'>{esc(title)}<small>{esc(small)}</small></a>"
+
+
+def page_news(t, c):
+    put("<p class='big'>뉴스와 공시</p>")
+    if t not in B["list"]:
+        put("<p class='p'>뉴스 제목에 주가가 나올 수 있어요. 살 가격은 뉴스가 아니라 계산으로 정해요.</p>")
+    topics, d = [*D.NEWS_TOPICS, "전체"], D.kst_today()
+    topic = remember("pills", "주제", "ntopic", topics[0], options=topics) or "전체"
+    lang = remember("pills", "언어", "nlang", "한국어", options=["한국어", "영어"]) or "한국어"
+    a, b = st.columns(2)
+    with a:
+        year = remember("selectbox", "기간", "nyear", "최근 30일", options=["최근 30일"] + [f"{y}년" for y in range(d.year, 2009, -1)])
+    start = end = None
+    if year != "최근 30일":
+        y = int(year[:-1])
+        with b:
+            month = remember("selectbox", "월", "nmonth", "1년 전체", options=["1년 전체"] + [f"{m}월" for m in range(1, 13)])
+        m = 0 if month == "1년 전체" else int(month[:-1])
+        start, end = dt.date(y, m or 1, 1), dt.date(y + (m in (0, 12)), m % 12 + 1, 1)
+    lg = "ko" if lang == "한국어" else "en"
+    items = news_list(D.news_query(t, c["name"], KO_OF.get(t), topic, lg, start, end), lg)
+    if items is None:
+        st.warning("뉴스를 받아오지 못했어요. 2분쯤 뒤에 다시 열어 주세요.")
+    elif not items:
+        put("<p class='p'>이 조건에 맞는 뉴스가 없어요. 주제를 '전체'로 바꾸거나 기간을 넓혀 보세요.</p>")
+    else:
+        put("".join(link_html(x["link"], x["title"], " · ".join(z for z in (x["src"], f"{x['when'].astimezone(D.KST):%Y.%m.%d}" if x["when"] else "") if z))
+                    for x in items[:20]) + f"<p class='p'>최신순 {min(20, len(items))}개 · Google 뉴스. 이름이 비슷한 다른 뉴스가 섞일 수 있어요.</p>")
+    put("<details class='it'><summary><div class='top'><span>왜 정치·안전 뉴스를 봐야 하나요?</span><b>설명</b></div></summary><div class='more'>"
+        "정부가 관세나 수출 금지 같은 규칙을 바꾸면 장사 환경이 확 바뀌어요. 떡볶이 가게 앞에 '배달 금지' 규칙이 생기는 것과 같아요.<br><br>"
+        "소송이나 해킹 같은 사건은 가게에 위생 점검이 나온 것과 같아요. 주가보다 회사의 이익이나 해자가 정말 달라졌는지를 보세요.</div></details>")
+    put("<div class='h'>최근 공시</div><p class='p'>회사가 미국 정부(SEC)에 직접 낸 공식 문서예요. 누르면 영어 원문이 열려요.</p>")
+    try:
+        fs = D.load_filings(c["cik"])
+    except Exception:
+        st.warning("공시 목록을 받아오지 못했어요. 잠시 뒤 다시 열어 주세요.")
+        return
+    put("".join(link_html(f["url"], f["what"] or f["name"], " · ".join(x for x in (f["day"].replace("-", "."), f["form"], f["name"] if f["what"] else "") if x))
+                for f in fs) or "<p class='p'>최근 공시가 없어요.</p>")
+
+
+EXTRA = {"quarter": ("분기 실적", page_quarter, "석 달마다 나오는 매출과 이익"), "news": ("뉴스와 공시", page_news, "최근 뉴스와 회사가 낸 공식 문서")}
+
+
+def tap_extra(k):
+    name, _, say = EXTRA[k]
+    tap(k, f"<div class='row' style='min-height:62px'><span>{name}<small>{say}</small></span><span class='r dim'>보기</span></div>", name, to_step, k)
 
 
 def gauge(now, buy):
