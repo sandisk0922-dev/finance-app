@@ -185,9 +185,12 @@ def score_debt(bs, last, kind, ever_debt=True, cet1=None, combined=None, good_cl
                 f"버는 돈으로 빚을 갚는 데 약 {x:.1f}년 걸려요. 유동비율 {cr:.2f}배.", max=3)
 
 
-def score_holders(rows, last):
+def score_holders(rows, last, now=None, ago=None):
+    """now·ago: 가장 최근 분기와 5년 전 같은 분기의 희석 주식 수. 둘 중 하나라도 없으면 회계연도 평균끼리 비교해요."""
     sbc, rev, fcf = last.get("sbc"), last.get("rev"), last.get("fcf")
-    a, b = (rows[-6].get("shares") if len(rows) >= 6 else None), rows[-1].get("shares")
+    a, b, by = ago, now, "최근 분기"
+    if not ok(a) or not ok(b):
+        a, b, by = (rows[-6].get("shares") if len(rows) >= 6 else None), rows[-1].get("shares"), "회계연도 평균"
     if not all(ok(x) for x in (sbc, rev, fcf)) or rev <= 0:
         return ask("자료 부족", "주식보상비용이나 현금흐름이 비어 있어요.", max=3)
     p1 = 1 if sbc / rev < 0.05 and fcf > 0 and sbc / fcf < 0.20 else 0
@@ -196,7 +199,7 @@ def score_holders(rows, last):
         return ask(f"보상 {p1}점, 주식 수 모름", t + " 5년 전과 비교할 희석 주식 수가 없어요.", max=3)
     ch = b / a - 1
     p2 = 2 if ch < -SAME_SHARES else 1 if ch <= SAME_SHARES else 0
-    return item(p1 + p2, f"주식 수 5년간 {ch * 100:+.1f}%", t + f" 보상 {p1}점, 주식 수 {p2}점이에요.", max=3)
+    return item(p1 + p2, f"주식 수 5년간 {ch * 100:+.1f}%", t + f" 보상 {p1}점, 주식 수 {p2}점이에요. 주식 수는 {by}끼리 비교했어요.", max=3)
 
 
 def moat_tests(rows):

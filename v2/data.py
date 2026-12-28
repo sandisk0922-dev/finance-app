@@ -93,12 +93,15 @@ GOOD_FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "20-F/A", "40-F", "6-K
               "S-1", "S-1/A", "F-1", "F-1/A", "424B4"}  # 상장 신청서(S-1)의 숫자도 써요: 막 상장한 회사의 지난 실적
 
 
+LONG_Q = 125  # 코스트코·펩시코처럼 한 분기가 16~17주인 회사도 있어요
+
+
 def _d(s):
     return dt.date.fromisoformat(s) if s else None
 
 
-def points(facts, concepts, unit="USD", tax="us-gaap"):
-    """여러 이름(개념) 중 '가장 최근까지 쓰인 이름'을 우선해서 (시작일, 종료일) -> 값 사전을 만들어요.
+def trace(facts, concepts, unit="USD", tax="us-gaap"):
+    """여러 이름(개념) 중 '가장 최근까지 쓰인 이름'을 우선해서 (시작일, 종료일) -> (값, 출처) 사전을 만들어요.
     (회사가 예전에 잘못 쓰다 만 이름 때문에 숫자가 튀는 걸 막아요)"""
     node_all = facts.get("facts", {}).get(tax, {})
     per = []
@@ -111,33 +114,47 @@ def points(facts, concepts, unit="USD", tax="us-gaap"):
             if it.get("form") and it["form"] not in GOOD_FORMS:
                 continue
             key = (_d(it.get("start")), _d(it["end"]))
-            if key not in best or it.get("filed", "") >= best[key][1]:
-                best[key] = (float(it["val"]), it.get("filed", ""))
+            if key not in best or it.get("filed", "") >= best[key][1]["filed"]:
+                best[key] = (float(it["val"]), {"form": it.get("form", ""), "filed": it.get("filed", ""), "accn": it.get("accn", "")})
         if best:
             latest = max(k[1] for k in best)
             per.append((latest, -order, best))
     per.sort(key=lambda x: (x[0], x[1]), reverse=True)
     out = {}
     for _, _, best in per:
-        for k, (v, _) in best.items():
+        for k, v in best.items():
             out.setdefault(k, v)
     return out
 
 
-def quarterly(pts, longest=100):
-    """3개월 값을 만들어요. 누적값(6·9·12개월)끼리 빼서 빈 분기도 채워요. longest = 분기 하나로 볼 가장 긴 날수"""
+def points(facts, concepts, unit="USD", tax="us-gaap"):
+    """trace에서 값만: (시작일, 종료일) -> 값"""
+    return {k: v for k, (v, _) in trace(facts, concepts, unit, tax).items()}
+
+
+def quarter_parts(keys, longest=100, cum=False):
+    """분기 끝나는 날 → 그 분기를 만드는 기간. 기간이 하나면 보고서에 적힌 3개월 값이고,
+    둘이면 누적값끼리 뺀 값이에요 (예: 1년 − 9개월 = 마지막 분기).
+    cum=True: 현금흐름표 항목용. 이 표는 누적으로만 나와서 뺀 값을 먼저 써요. 같은 이름의 3개월 값은 손익계산서의
+    일부 금액일 때가 있어요 (메타·홈디포의 감가상각)."""
     q, by_start = {}, defaultdict(list)
-    for (s, e), v in pts.items():
+    for s, e in keys:
         if s is None:
             continue
         if 80 <= (e - s).days <= longest:
-            q[e] = v
-        by_start[s].append((e, v))
-    for s, lst in by_start.items():
-        lst.sort()
-        for (e1, v1), (e2, v2) in zip(lst, lst[1:]):
-            if 80 <= (e2 - e1).days <= longest and e2 not in q:
-                q[e2] = v2 - v1
+            q[e] = ((s, e),)
+        by_start[s].append(e)
+    for s, ends in by_start.items():
+        ends.sort()
+        for e1, e2 in zip(ends, ends[1:]):
+            if 80 <= (e2 - e1).days <= longest and (cum or e2 not in q):
+                q[e2] = ((s, e2), (s, e1))
+    return q
+
+
+def quarterly(pts, longest=100, cum=False):
+    """3개월 값을 만들어요. longest = 분기 하나로 볼 가장 긴 날수"""
+    q = {e: pts[k[0]] - (pts[k[1]] if len(k) > 1 else 0.0) for e, k in quarter_parts(pts, longest, cum).items()}
     return pd.Series(q, dtype="float64").sort_index()
 
 
@@ -145,14 +162,10 @@ def instant(pts):
     return pd.Series({e: v for (s, e), v in pts.items() if s is None}, dtype="float64").sort_index()
 
 
-def ttm_of(qser):
-    """분기 값 4개를 이어서 더한 '최근 12개월' 값. 분기가 빠져 있으면 건너뛰어요."""
-    s = qser.dropna()
-    idx, out = list(s.index), {}
-    for i in range(3, len(idx)):
-        if 250 <= (idx[i] - idx[i - 3]).days <= 300:
-            out[idx[i]] = float(s.iloc[i - 3:i + 1].sum())
-    return pd.Series(out, dtype="float64")
+def last_four(ends):
+    """이어진 마지막 분기 4개의 끝나는 날. 분기가 빠져 있으면 None"""
+    e = sorted(ends)[-4:]
+    return e if len(e) == 4 and 250 <= (e[3] - e[0]).days <= 300 and all(75 <= (b - a).days <= LONG_Q for a, b in zip(e, e[1:])) else None
 
 
 def val_at(s, d, tol=20):
@@ -448,6 +461,7 @@ FLOW10 = {
     "d_ar": ["IncreaseDecreaseInAccountsReceivable", "IncreaseDecreaseInReceivables"],
     "d_inv": ["IncreaseDecreaseInInventories"],
 }
+CASH_ITEMS = {"ocf", "capex", "sbc", "da", "acq", "d_ar", "d_inv"}  # 현금흐름표에 누적으로 적히는 항목
 STOCK10 = {
     "cash": ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents", "Cash"],
     "sti": ["ShortTermInvestments", "MarketableSecuritiesCurrent", "AvailableForSaleSecuritiesDebtSecuritiesCurrent"],
@@ -530,9 +544,12 @@ def split_factor(splits, filed):
     return f
 
 
-def diluted_shares(facts, splits):
-    """(시작일, 종료일) → 희석 주식 수. 옛날 숫자는 분할에 맞춰 지금 기준으로 고쳐요."""
-    out = {}
+def share_trace(facts, splits):
+    """(시작일, 종료일) → (희석 주식 수, 출처). 옛날 숫자는 분할에 맞춰 지금 기준으로 고쳐요.
+    찾는 순서: 공시된 희석 주식 수 → 순이익 ÷ 희석 주당순이익 → 기본 주식 수 (how에 적어 둬요)"""
+    def src(it, how):
+        return {"form": it.get("form", ""), "filed": it["filed"], "accn": it.get("accn", ""), "how": how}
+    out, basic = {}, {}
     for tag in SHARE_TAGS:
         best = {}
         for it in _raw(facts, tag, "shares"):
@@ -540,18 +557,71 @@ def diluted_shares(facts, splits):
                 continue
             k = (_d(it["start"]), _d(it["end"]))
             if k not in best or it["filed"] >= best[k][1]:
-                best[k] = (float(it["val"]) * split_factor(splits, it["filed"]), it["filed"])
-        for k, (v, _) in best.items():
-            out.setdefault(k, v)
+                best[k] = (float(it["val"]) * split_factor(splits, it["filed"]), it["filed"], it)
+        for k, (v, _, it) in best.items():
+            if tag == SHARE_TAGS[-1]:
+                basic[k] = (v, src(it, "기본 주식 수"))
+            else:
+                out.setdefault(k, (v, src(it, "")))
     # 희석 주식 수가 비어 있으면: 순이익 ÷ 희석 주당순이익
     ni, best = points(facts, FLOW10["ni"]), {}
     for it in _raw(facts, EPS_TAG, "USD/shares"):
         k = (_d(it.get("start")), _d(it["end"]))
         if k[0] and abs(float(it["val"])) >= 0.2 and (k not in best or it["filed"] >= best[k][1]):
-            best[k] = (float(it["val"]) / split_factor(splits, it["filed"]), it["filed"])
-    for k, (v, _) in best.items():
+            best[k] = (float(it["val"]) / split_factor(splits, it["filed"]), it["filed"], it)
+    for k, (v, _, it) in best.items():
         if k not in out and isnum(ni.get(k)) and ni[k] / v > 0:
-            out[k] = ni[k] / v
+            out[k] = (ni[k] / v, src(it, "순이익 ÷ 희석 주당순이익"))
+    return {**basic, **out}
+
+
+def diluted_shares(facts, splits):
+    return {k: v for k, (v, _) in share_trace(facts, splits).items()}
+
+
+def latest_shares(tr, newest):
+    """가장 최근 분기(3개월)의 희석 주식 수와, 5년 전 같은 분기의 주식 수.
+    연차보고서에는 마지막 분기만의 주식 수가 없어서, 그때는 바로 앞 분기 것이에요. 반년 넘게 묵은 숫자는 쓰지 않아요."""
+    q = {e: (s, *tr[(s, e)]) for s, e in sorted(tr) if 80 <= (e - s).days <= LONG_Q}
+    if not q or newest is None or (newest - max(q)).days > 200:
+        return None
+    e = max(q)
+    s, v, src = q[e]
+    old = next((q[x] for x in q if abs((e - x).days - 1826) <= 20), None)
+    return {"n": v, "start": s, "end": e, "src": src, "ago": old[1] if old and old[2]["how"] == src["how"] else None}
+
+
+def last_year(tr, fy_end):
+    """최근 1년 값: 가장 최근 네 분기를 직접 더해요.
+    tr: 항목 → trace 결과. 결과: 네 분기의 끝나는 날, 항목마다 합계·분기 값·출처, 다시 맞춰 보니 어긋난 항목"""
+    parts = {k: quarter_parts(t, LONG_Q, k in CASH_ITEMS) for k, t in tr.items()}
+    ends = next((x for x in (last_four(parts[k]) for k in ("ocf", "ni")) if x), None)
+    if not ends or ends[-1] < fy_end:
+        return None
+    first = next(parts[k][ends[0]] for k in ("ocf", "ni") if ends[0] in parts[k])
+    start = first[0][0] if len(first) == 1 else first[1][1] + dt.timedelta(days=1)
+    out = {"start": start, "ends": ends, "sum": {}, "q": {}, "src": {}, "odd": []}
+    for k, t in tr.items():
+        near = [next((e for e in parts[k] if abs((e - d).days) <= 10), None) for d in ends]
+        if None in near:
+            continue
+        keys = [parts[k][e] for e in near]
+        out["q"][k] = [t[x[0]][0] - (t[x[1]][0] if len(x) > 1 else 0.0) for x in keys]
+        out["sum"][k] = sum(out["q"][k])
+        out["src"][k] = [t[y][1] for x in keys for y in x]
+        # 맞춰 보기: 지난 회계연도 + 올해 누적 − 작년 같은 누적. 네 분기 합과 2% 넘게 다르면 알려요
+        year = next((v for (s, e), (v, _) in t.items() if s and abs((e - fy_end).days) <= 10 and 350 <= (e - s).days <= 380), None)
+        if year is None:
+            continue
+        check = year
+        if (ends[-1] - fy_end).days > 20:
+            def ytd(a, b):
+                return next((v for (s, e), (v, _) in t.items() if s and abs((s - a).days) <= 10 and abs((e - b).days) <= 10), None)
+            day, back = dt.timedelta(days=1), dt.timedelta(days=364)
+            this, ago = ytd(fy_end + day, ends[-1]), ytd(fy_end + day - back, ends[-1] - back)
+            check = year + this - ago if this is not None and ago is not None else None
+        if check is not None and abs(check - out["sum"][k]) > 0.02 * max(abs(check), abs(out["sum"][k])):
+            out["odd"].append(k)
     return out
 
 
@@ -604,8 +674,10 @@ def build_table(facts, years=10):
     if not ends:
         return None
     splits = find_splits(facts)
-    flows = {k: points(facts, tags) for k, tags in FLOW10.items()}
-    dil = diluted_shares(facts, splits)
+    traces = {k: trace(facts, tags) for k, tags in FLOW10.items()}
+    flows = {k: {x: v for x, (v, _) in t.items()} for k, t in traces.items()}
+    shares = share_trace(facts, splits)
+    dil = {k: v for k, (v, _) in shares.items()}
 
     def year_val(pts, e):
         c = [v for (s, x), v in pts.items() if s and abs((x - e).days) <= 10 and 350 <= (x - s).days <= 380]
@@ -617,20 +689,16 @@ def build_table(facts, years=10):
         r.update({f"bs_{k}": v for k, v in balance_at(facts, e).items()})
         rows.append(finish_row(r))
 
-    # 최근 12개월: 분기 4개를 더해요. 하나라도 없으면 마지막 회계연도를 써요.
-    ttm = None
-    t = {k: ttm_of(quarterly(p)) for k, p in flows.items()}
-    anchor = next((t[k] for k in ("ocf", "ni") if len(t[k])), None)
-    if anchor is not None and anchor.index[-1] > ends[-1]:
-        d = anchor.index[-1]
-        cand = {"end": d, **{k: val_at(s, d, 10) for k, s in t.items()}}
-        if all(isnum(cand[k]) or not isnum(rows[-1][k]) for k in ("rev", "ni", "ocf", "capex", "sbc")):
-            ttm = finish_row(cand)
-    # 가장 최근 희석 주식 수 (끝나는 날이 가장 늦은 것, 그중 가장 짧은 기간)
-    shares_now = None
-    if dil:
-        last = max(x for _, x in dil)
-        shares_now = dil[max((k for k in dil if k[1] == last), key=lambda k: k[0])]
+    # 최근 1년: 네 분기를 직접 더해요. 분기가 빠져 있으면 마지막 회계연도를 쓰고, 화면에 그렇게 적어요.
+    ttm, year = None, last_year(traces, ends[-1])
+    if year:
+        have = year["sum"]
+        year["annual"] = [k for k in ("sbc", "da") if k not in have and isnum(rows[-1][k])]  # 1년에 한 번만 발표하는 항목(월마트의 주식보상)
+        if all(k in have or not isnum(rows[-1][k]) for k in ("rev", "ni", "ocf", "capex")):
+            ttm = finish_row({"end": year["ends"][-1], **{k: have.get(k) for k in FLOW10}, **{k: rows[-1][k] for k in year["annual"]}})
+    fy = {k: next((src for (s, e), (_, src) in t.items() if s and abs((e - ends[-1]).days) <= 10 and 350 <= (e - s).days <= 380), None)
+          for k, t in traces.items()}
+    now = latest_shares(shares, max((e for t in traces.values() for s, e in t if s), default=None))
     bs_date = max((s.index[-1] for s in (instant(points(facts, STOCK10[k])) for k in ("assets", "equity")) if len(s)),
                   default=None)
     bs = balance_at(facts, bs_date) if bs_date else {}
@@ -638,7 +706,7 @@ def build_table(facts, years=10):
     last_filed = max((it["filed"] for tag in SHARE_TAGS + FLOW10["ni"] for it in
                       _raw(facts, tag, "shares" if tag in SHARE_TAGS else "USD")), default="")
     return {"rows": rows, "ttm": ttm, "bs": bs, "bs_date": bs_date, "splits": splits, "ever_debt": ever_debt,
-            "shares_now": shares_now, "last_filed": last_filed}
+            "year": year if ttm else None, "fy_src": fy, "shares_q": now, "shares_now": now["n"] if now else None, "last_filed": last_filed}
 
 
 def finish_row(r):
@@ -708,7 +776,7 @@ def load_quarters(cik, n=8):
     facts = get_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
     if not facts:
         return []
-    q = {k: quarterly(points(facts, FLOW10[k]), 125) for k in ("rev", "op", "ni", "ocf", "capex", "pretax", "interest")}
+    q = {k: quarterly(points(facts, FLOW10[k]), LONG_Q, k in CASH_ITEMS) for k in ("rev", "op", "ni", "ocf", "capex", "pretax", "interest")}
     ends = sorted(set(q["rev"].index) | set(q["ni"].index))
     ends = [d for i, d in enumerate(ends) if i == len(ends) - 1 or (ends[i + 1] - d).days > 20]
     if not ends:

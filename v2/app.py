@@ -47,7 +47,7 @@ html, body, .stApp :not([data-testid="stIconMaterial"]) { font-family: 'IBM Plex
 .price.m { font-size: 2.5rem; }
 .rows { margin: .5rem 0; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 14px; min-height: 50px; font-size: 1.05rem; font-weight: 500; }
-.row .r { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.row .r { font-weight: 600; text-align: right; flex: none; max-width: 60%; font-variant-numeric: tabular-nums; }
 .row small { display: block; font-size: .875rem; font-weight: 400; color: var(--sub); }
 .cut { height: 1px; background: var(--line); margin: .7rem 0; }
 .box { background: var(--tint); border-radius: 6px; padding: 14px 16px; margin: .6rem 0; }
@@ -105,6 +105,10 @@ details.it summary::-webkit-details-marker { display: none; }
 .step i { flex: none; width: 30px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-style: normal; font-size: .95rem; font-weight: 700; background: var(--soft); color: var(--sub); }
 .step span { flex: 1; } .step b { font-weight: 600; text-align: right; }
 .step.done i { background: var(--tint); color: var(--main); } .step.now i { background: var(--main); color: var(--on); } .step.now { font-weight: 700; } .step.later { color: var(--sub); }
+table.q4 { width: 100%; border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; margin: .4rem 0; }
+.stMarkdown table.q4 th, .stMarkdown table.q4 td { border: 0; border-bottom: 1px solid var(--line); padding: 8px 2px; text-align: right; white-space: nowrap; color: var(--ink); }
+.stMarkdown table.q4 th { font-weight: 400; font-size: .81rem; color: var(--sub); } .stMarkdown table.q4 :is(th, td):first-child { text-align: left; }
+.stMarkdown table.q4 .sum td { font-weight: 700; border-bottom: 0; }
 /* 분기 막대와 뉴스 */
 .qs { display: block; width: 100%; margin: .3rem 0 .8rem; } .qs text { font-size: 11.5px; fill: var(--sub); text-anchor: middle; font-variant-numeric: tabular-nums; }
 .qs text.on { fill: var(--ink); font-weight: 700; } .qs rect { fill: var(--main); opacity: .38; } .qs rect.on { opacity: 1; } .qs rect.neg { fill: var(--bad); }
@@ -363,7 +367,7 @@ def judge(t, c):
     raw_s = {
         "효율": E.score_return(rows, kind),
         "빚": E.score_debt(c["bs"], last, kind, c["ever_debt"], a.get("cet1"), a.get("combined"), a.get("good_cl")),
-        "주주 몫": E.score_holders(rows, last),
+        "주주 몫": E.score_holders(rows, last, *((c["shares_q"] or {}).get(x) for x in ("n", "ago"))),
         "해자": E.score_moat(rows, kind, a.get("peer"), {"a": a.get("moat_a"), "b": a.get("moat_b")}),
     }
     g = {k: settled(t, k, v) for k, v in raw_g.items()}
@@ -411,9 +415,10 @@ def price_out(t, c, j, hist, splits, t10):
     shares = n * 1e6 if n else (c["shares_now"] * k if ok(c["shares_now"]) else None)
     last = c["ttm"] or rows[-1]
     oe_all = E.owner_earnings(last, j["norm"])
-    per_year = [E.owner_earnings(r, j["norm"]) / r["shares"] if ok(E.owner_earnings(r, j["norm"])) and ok(r["shares"]) else None for r in rows]
+    three = [E.owner_earnings(r, j["norm"]) for r in rows[-3:]]
     oe = oe_all / shares if ok(oe_all) and ok(shares) and shares > 0 else None
-    avg3 = sum(per_year[-3:]) / 3 if len(per_year) >= 3 and all(ok(x) for x in per_year[-3:]) else None
+    # 3년 평균도 같은 주식 수(가장 최근 분기)로 나눠요
+    avg3 = sum(three) / 3 / shares if len(three) == 3 and all(ok(x) for x in three) and ok(shares) and shares > 0 else None
     hot = ok(oe) and ok(avg3) and avg3 > 0 and oe > avg3 * 1.4
     base = avg3 if a.get("avg3") and ok(avg3) else oe
     if a.get("oe_m"):
@@ -434,8 +439,8 @@ def price_out(t, c, j, hist, splits, t10):
     if a.get("cyc") and margins is None:
         v = {"ok": False, "why": "경기 민감주 방식에 쓸 10년 이익률 자료가 부족해요."}
     if not ok(shares) and not a.get("oe_m"):
-        v = {"ok": False, "why": "이 회사는 희석 주식 수를 한 숫자로 공시하지 않아요. 원칙 3의 '숫자 직접 고치기'에 보고서의 희석 주식 수를 넣어 주세요."}
-    return dict(v, oe=base, oe_now=oe, avg3=avg3, hot=hot, gr=gr, g=g, shares=shares, mono=mono, t10=t10)
+        v = {"ok": False, "why": "이 회사는 최근 분기의 희석 주식 수를 한 숫자로 공시하지 않아요. 원칙 3의 '숫자 직접 고치기'에 보고서의 희석 주식 수를 넣어 주세요."}
+    return dict(v, oe=base, oe_now=oe, avg3=avg3, hot=hot, gr=gr, g=g, shares=shares, mono=mono, t10=t10, last=last, norm=j["norm"], split=k)
 
 
 @st.cache_data(ttl=60 * 60 * 24 * 7, show_spinner=False)
@@ -1026,6 +1031,96 @@ def year_table(c, j):
                + (" 찾은 분할: " + ", ".join(f"{x:g}배" for _, x in c["splits"]) if c["splits"] else ""))
 
 
+ITEM = {"ocf": "영업으로 번 현금", "capex": "설비투자", "sbc": "주식보상", "da": "감가상각"}
+
+
+def span(a, b):
+    return f"{a:%Y.%m.%d}~{b:%Y.%m.%d}"
+
+
+def src_links(c, srcs):
+    """보고서 이름과 제출일. 누르면 SEC 원문 목록이 열려요."""
+    seen = {x["accn"]: x for x in srcs if x and x["accn"]}
+    return ", ".join(f"<a href='https://www.sec.gov/Archives/edgar/data/{int(c['cik'])}/{esc(k.replace('-', ''))}/{esc(k)}-index.htm' target='_blank' rel='noopener noreferrer'>"
+                     f"{esc(x['form'])} ({esc(x['filed'].replace('-', '.'))} 제출)</a>" for k, x in sorted(seen.items(), key=lambda z: z[1]["filed"], reverse=True))
+
+
+def how_box(t, c, v, t_src, t_day):
+    """살 가격이 어떤 숫자에서 나왔는지: 값, 기준 기간, 출처"""
+    a, y, n, sq, last = B["ans"][t], c["year"], v["shares"], c["shares_q"], v["last"]
+    eokd = lambda x: f"{eok(x)}억 달러" if ok(x) else "모름"  # noqa: E731
+    fy = f"{last['end']:%Y.%m.%d}에 끝난 회계연도"
+    when = (lambda k: f"{c['rows'][-1]['end']:%Y.%m.%d}에 끝난 회계연도 (분기마다 발표하지 않아요)" if k in y["annual"] else span(y["start"], y["ends"][-1])) if y else (lambda k: fy)
+    src = lambda k: (y["src"].get(k) if y and k not in y["annual"] else [c["fy_src"].get(k)]) or []  # noqa: E731
+    sub = lambda s: f"<small>{s}</small>"  # noqa: E731
+
+    put("<div class='h' style='margin-top:.2rem'>1. 회사가 남긴 돈</div><p class='p'>" + ("가장 최근 네 분기를 직접 더한 값이에요." if y else
+        "네 분기 자료가 다 있지 않아서, 마지막 회계연도 1년 값을 썼어요.") + "</p>")
+    pairs = [(ITEM["ocf"] + sub(when("ocf")), eokd(last["ocf"]), ""), ("설비투자 빼기" + sub(when("capex")), eokd(last["capex"]), ""),
+             ("잉여현금흐름 (FCF)" + sub(when("ocf")), eokd(last["fcf"]), "")]
+    if v["norm"] and ok(last["fcf"]):
+        cut = last["fcf"] - E.norm_fcf(last)
+        pairs.append(("적게 쓴 설비투자만큼 더 빼기" + sub("감가상각 − 설비투자" + (f", {when('da')}" if y and "da" in y["annual"] else "")), eokd(cut), ""))
+    pairs += [("주식보상 빼기" + sub(when("sbc")), eokd(last["sbc"]), ""), ("오너이익", eokd(E.owner_earnings(last, v["norm"])), "good")]
+    rows_html(pairs)
+    if y and all(k in y["q"] for k in ("ocf", "capex")):
+        q, f = y["q"], lambda x: eok(x) if ok(x) else "·"
+        sbc = q.get("sbc") or [None] * 4
+        body = "".join(f"<tr><td>{d:%y.%m}</td><td>{f(o)}</td><td>{f(x)}</td><td>{f(o - x)}</td><td>{f(s)}</td></tr>" for d, o, x, s in zip(y["ends"], q["ocf"], q["capex"], sbc))
+        put(f"<table class='q4'><tr><th>분기 끝</th><th>번 현금</th><th>설비투자</th><th>FCF</th><th>주식보상</th></tr>{body}"
+            f"<tr class='sum'><td>합계</td><td>{f(last['ocf'])}</td><td>{f(last['capex'])}</td><td>{f(last['fcf'])}</td><td>{f(y['sum'].get('sbc'))}</td></tr></table>"
+            "<p class='p'>단위: 억 달러. 현금흐름은 보고서에 누적으로 적혀 있어서, 앞 기간을 빼서 분기 값을 구했어요.</p>")
+    links = src_links(c, [x for k in ("ocf", "capex", "sbc") for x in src(k)])
+    put(f"<p class='p'>출처: SEC {links or '공시'}</p>")
+
+    put("<div class='h'>2. 주식 한 주의 몫</div>")
+    if a.get("shares_m"):
+        per, note = "직접 넣은 값", ""
+    elif sq:
+        per = span(sq["start"], sq["end"]) + " 분기" + (f", {sq['src']['how']}(으)로 구함" if sq["src"]["how"] else "")
+        note = f"출처: SEC {src_links(c, [sq['src']])}."
+        if (last["end"] - sq["end"]).days > 20:
+            note += " 연차보고서에는 마지막 분기만의 주식 수가 없어서, 바로 앞 분기 것을 썼어요."
+        if sq["src"]["how"] == "기본 주식 수":
+            note += " 희석 주식 수가 공시에 없어서 기본 주식 수를 썼어요. 실제보다 적을 수 있어요."
+        if abs(v["split"] - 1) > 1e-9:
+            note += f" 보고서 뒤에 있었던 주식 분할({v['split']:g}배)을 반영했어요."
+    else:
+        per, note = "최근 분기 값이 공시에 없어요", ""
+    rows_html([("희석 주식 수" + sub(per), f"{n / 1e8:,.2f}억 주" if ok(n) else "모름", ""), ("주당 오너이익" + sub("오너이익 ÷ 희석 주식 수"), usd(v['oe_now']), "good" if ok(v['oe_now']) else "")])
+    if note:
+        put(f"<p class='p'>{note}</p>")
+    if a.get("oe_m"):
+        put(f"<p class='p wait'>아래 계산에는 직접 넣은 주당 오너이익 {usd(v['oe'])}를 썼어요.</p>")
+    elif a.get("cyc"):
+        put("<p class='p wait'>아래 계산에는 경기 민감주 방식(10년 이익률)을 썼어요.</p>")
+    elif a.get("avg3") and ok(v["avg3"]):
+        put(f"<p class='p wait'>아래 계산에는 최근 3개 회계연도의 평균 오너이익을 위의 주식 수로 나눈 {usd(v['avg3'])}를 썼어요.</p>")
+
+    put("<div class='h'>3. 내재가치</div>")
+    gr, ends = v["gr"], [r["end"] for r in c["rows"]]
+    years = f"{ends[0]:%Y.%m}~{ends[-1]:%Y.%m} 회계연도 {gr['years']}개"
+    if a.get("g_m") is not None:
+        g_say = "직접 넣은 값"
+    else:
+        g_say = f"{years}, SEC 연차보고서. 주당순이익 {pc(gr['eps'])}와 주당 오너이익 {pc(gr['oe'])} 중 낮은 값"
+    if ok(v["g"]) and v["g"] > E.MAX_GROWTH:
+        g_say += ". 15%를 넘어서 계산에는 15%를 써요"
+    rate_say = f"국채 10년물 {pc(v['t10'])} + 5%p, 적어도 9%. {esc(t_src)} {esc(str(t_day))}"
+    rows = [("기준 성장률" + sub(g_say), pc(v["g"]), ""), ("할인율" + sub(rate_say), pc(E.discount_rate(v["t10"])), "")]
+    if v["ok"]:
+        s = v["scen"]
+        per_say = {"공식": "1 ÷ (할인율 − 2.5%)", "과거 중간값": f"{years}의 결산일 주가 ÷ 그해 주당순이익, 지난 주가는 Yahoo나 Nasdaq",
+                   "업종 평균": "직접 넣은 값", "상한": "30배를 넘기지 않아요"}[v["per_from"]]
+        rows += [*[(f"DCF {name}" + sub(f"성장률 {pc(g)}"), usd(x), "") for name, g, x in zip(("비관 30%", "기준 50%", "낙관 20%"), s["growth"], s["values"])],
+                 ("DCF 평균", usd(v["dcf"]), ""), (f"PER법 {v['per']:.1f}배" + sub(f"{v['per_from']}: {per_say}"), usd(v["per_value"]), ""),
+                 ("두 값의 차이", pc(v["diff"]), "wait" if v["diff"] > .15 else ""), ("내재가치", usd(v["iv"]), "good")]
+    rows_html(rows)
+    put(f"<p class='p'>{esc(v['how'] if v['ok'] else v['why'])} 성장률과 과거 PER은 해마다 그해의 주식 수로 계산해요. 그래야 주식이 늘거나 줄어온 효과가 보여요.</p>")
+    if gr["total"]:
+        put("<p class='p'>주식 수를 몰라서 성장률은 주당이 아니라 회사 전체 이익으로 계산했어요. 주식이 줄어온 회사는 실제보다 낮게, 늘어온 회사는 높게 나와요.</p>")
+
+
 def step3(t, c, j, v, rec, now, ready, out, t_src, t_day, p_src):
     if not (v["ok"] and not out):
         put("<p class='big'>싸게 사는가요?</p>")
@@ -1063,24 +1158,11 @@ def step3(t, c, j, v, rec, now, ready, out, t_src, t_day, p_src):
                     st.caption(f"주가 출처: {p_src}")
                 else:
                     st.warning(price_why(t))
-    a = B["ans"][t]
+    odd = [ITEM[k] for k in (c["year"] or {}).get("odd", []) if k in ITEM]
+    if odd:
+        st.warning(f"{', '.join(odd)}: 네 분기를 더한 값이 보고서의 누적 값과 2% 넘게 달라요. 보고서에서 확인하고, 다르면 아래 '숫자 직접 고치기'에 넣어 주세요.")
     with st.expander("어떻게 계산했는지 보기", expanded=False):
-        if v["ok"]:
-            s = v["scen"]
-            rows_html([("주당 오너이익 (최근)", usd(v["oe"]) if not a.get("cyc") else usd(v["base"]) + " (평균 이익률)", ""),
-                       ("할인율", pc(v["r"]), ""),
-                       *[(f"DCF {n} (성장 {pc(g)})", usd(x), "") for n, g, x in zip(("비관 30%", "기준 50%", "낙관 20%"), s["growth"], s["values"])],
-                       ("DCF 평균", usd(v["dcf"]), ""), (f"PER법 ({v['per']:.1f}배, {v['per_from']})", usd(v["per_value"]), ""),
-                       ("두 값의 차이", pc(v["diff"]), "wait" if v["diff"] > .15 else ""), ("내재가치", usd(v["iv"]), "")])
-            st.caption(v["how"])
-        else:
-            st.caption(v["why"])
-        gr = v["gr"]
-        st.caption(f"성장률: 주당순이익 {pc(gr['eps'])}, 주당 오너이익 {pc(gr['oe'])} 중 낮은 값을 써요 ({gr['years']}년 치, 시작·끝은 3년 평균)."
-                   + (" 15%를 넘는 성장률은 15%로 낮췄어요." if ok(v["g"]) and v["g"] > E.MAX_GROWTH else ""))
-        st.caption(f"국채 10년물 {pc(v['t10'])} ({t_src} {t_day})")
-        if gr["total"]:
-            st.caption("주식 수를 몰라서 성장률은 주당이 아니라 회사 전체 이익으로 계산했어요. 주식이 줄어온 회사는 실제보다 낮게, 늘어온 회사는 높게 나와요.")
+        how_box(t, c, v, t_src, t_day)
     if v["gr"]["slow"]:
         st.warning(f"최근 3년 성장률({pc(v['gr']['recent'])})이 10년 성장률의 절반도 안 돼요. 느려진 이유를 확인하세요.")
     if v["hot"]:

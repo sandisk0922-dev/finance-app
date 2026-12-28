@@ -85,3 +85,40 @@ def test_filings(give):
     f = D.load_filings(77)
     assert [x["name"] for x in f] == ["중요 사건 알림", "분기 보고서"] and f[0]["what"] == "실적 발표"
     assert f[0]["url"] == "https://www.sec.gov/Archives/edgar/data/77/000125000002/a.htm"
+
+
+def test_last_year_adds_four_quarters(give):
+    f = company(CAL, rev=[100] * 9 + [110, 120, 130], op=[1] * 12, ni=[5] * 12, ocf=[10, 20, 30, 40] * 3, capex=[1, 2, 3, 4] * 3)
+    for tag in f["facts"]["us-gaap"].values():  # 2025년 연차보고서가 아직 안 나온 때
+        tag["units"]["USD"] = [x for x in tag["units"]["USD"] if x["end"] != "2025-12-31"]
+    t = D.build_table(f)
+    assert t["year"]["ends"] == [dt.date(2024, 12, 31), dt.date(2025, 3, 31), dt.date(2025, 6, 30), dt.date(2025, 9, 30)]
+    assert t["year"]["start"] == dt.date(2024, 10, 1) and t["year"]["odd"] == []
+    assert t["ttm"]["rev"] == 100 + 100 + 110 + 120 and t["ttm"]["fcf"] == 90 and t["year"]["q"]["ocf"] == [40, 10, 20, 30]
+
+
+def test_missing_quarter_falls_back_to_fiscal_year(give):
+    f = company(CAL, rev=[100] * 12, ni=[5] * 12, ocf=[10] * 12, capex=[1] * 12)
+    ocf = f["facts"]["us-gaap"][TAGS["ocf"]]["units"]["USD"]
+    ocf[:] = [x for x in ocf if x["end"] != "2025-06-30"]
+    t = D.build_table(f)
+    assert t["ttm"] is None and t["year"] is None
+
+
+def test_mismatch_is_flagged():
+    """3개월 값의 합이 누적 값과 다르면 알려요"""
+    d = dt.date
+    src = {"form": "10-Q", "filed": "x", "accn": "x"}
+    cuts = [d(2025, 1, 1), d(2025, 4, 1), d(2025, 7, 1), d(2025, 10, 1), d(2026, 1, 1)]
+    day = dt.timedelta(days=1)
+    tr = {(a, b - day): (10.0, src) for a, b in zip(cuts, cuts[1:])}
+    tr[(cuts[0], cuts[4] - day)] = (50.0, src)
+    assert D.last_year({"ocf": {}, "ni": tr}, d(2025, 12, 31))["odd"] == ["ni"]
+
+
+def test_latest_quarter_shares():
+    d, src = dt.date, {"form": "10-Q", "filed": "x", "accn": "x", "how": ""}
+    tr = {(d(2020, 7, 1), d(2020, 9, 30)): (120.0, src), (d(2025, 7, 1), d(2025, 9, 30)): (100.0, src), (d(2025, 1, 1), d(2025, 12, 31)): (105.0, src)}
+    q = D.latest_shares(tr, d(2025, 12, 31))
+    assert (q["n"], q["ago"], q["end"]) == (100.0, 120.0, d(2025, 9, 30))
+    assert D.latest_shares(tr, d(2026, 9, 30)) is None  # 묵은 숫자는 쓰지 않아요
