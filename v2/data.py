@@ -13,6 +13,7 @@ import os
 import re
 import time
 from collections import defaultdict
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -716,16 +717,140 @@ def _nasdaq(sym):
                      index=pd.to_datetime([x["date"] for x in rows], format="%m/%d/%Y")).sort_index(), []
 
 
+# ─── Financial Datasets (미국 주가) ───
+# 한 번 물을 때마다 돈이 들어서(20달러에 1,000번) 꼭 필요할 때만 물어요.
+#   지금 가격: 장이 열려 있으면 30분에 한 번, 닫혀 있으면 다음 장이 열릴 때까지 한 번
+#   지난 가격(과거 PER 계산용): 한 달 단위로 받아서 한 달에 한 번
+FD_HOST = "https://api.financialdatasets.ai"
+
+
+class PriceError(RuntimeError):
+    """화면에 그대로 보여 줘도 되는 쉬운 이유가 들어 있어요 (키는 절대 넣지 않아요)"""
+
+
+def fd_key():
+    k = os.environ.get("FINANCIAL_DATASETS_API_KEY")
+    if not k:
+        try:
+            k = st.secrets.get("FINANCIAL_DATASETS_API_KEY")
+        except Exception:
+            k = None
+    return (k or "").strip() or None
+
+
+def _fd_get(url, params=None):
+    if not url.startswith(FD_HOST + "/"):  # 다음 쪽 주소가 다른 곳이면 키를 보내지 않아요
+        raise PriceError("Financial Datasets의 응답이 이상해요.")
+    try:
+        r = requests.get(url, params=params, headers={"X-API-KEY": fd_key() or ""}, timeout=20, allow_redirects=False)
+    except requests.RequestException:
+        raise PriceError("Financial Datasets에 연결하지 못했어요.") from None
+    why = {401: "Financial Datasets 키가 틀렸어요. Streamlit Secrets를 확인해 주세요.",
+           403: "Financial Datasets가 이 키를 막았어요.",
+           402: "Financial Datasets 잔액이 없어요. 충전하면 다시 나와요.",
+           404: "Financial Datasets에 없는 종목이에요.",
+           429: "Financial Datasets에 너무 자주 물었어요. 잠시 뒤 다시 열어 주세요."}
+    if r.status_code != 200:
+        raise PriceError(why.get(r.status_code, f"Financial Datasets 오류예요 ({r.status_code})."))
+    try:
+        return r.json()
+    except ValueError:
+        raise PriceError("Financial Datasets의 응답이 이상해요.") from None
+
+
+def price_slot(now=None):
+    """지금 가격을 다시 물어야 하는지 정하는 이름표. 이름표가 같으면 저장해 둔 값을 써요."""
+    now = (now or dt.datetime.now(dt.timezone.utc)).astimezone(ZoneInfo("America/New_York"))
+    mins = now.hour * 60 + now.minute
+    if now.weekday() < 5 and 570 <= mins < 975:  # 9:30 ~ 16:15 (마감 직후까지)
+        return f"{now:%Y-%m-%d} {mins // 30}"
+    d = now.date() if mins >= 975 else now.date() - dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    return f"{d} 마감"
+
+
+@st.cache_data(ttl=60 * 60 * 24 * 4, show_spinner=False, max_entries=500)
+def _fd_snapshot(sym, slot):
+    x = _fd_get(f"{FD_HOST}/prices/snapshot", {"ticker": sym}).get("snapshot") or {}
+    p = x.get("price")
+    if not isnum(p) or p <= 0:
+        raise PriceError("Financial Datasets가 가격을 주지 않았어요.")
+    ms = x.get("time_milliseconds")
+    day = dt.datetime.fromtimestamp(ms / 1000, ZoneInfo("America/New_York")).date() if isnum(ms) else dt.date.today()
+    return float(p), day
+
+
+@st.cache_data(ttl=60 * 60 * 24 * 31, show_spinner=False, max_entries=200)
+def _fd_months(sym, month):
+    """최근 10년 남짓의 월말 종가. 주는 만큼만 받아요 (회사마다 3년 치만 있을 수 있어요)"""
+    end = dt.date.fromisoformat(month + "-01") - dt.timedelta(days=1)
+    j = _fd_get(f"{FD_HOST}/prices", {"ticker": sym, "interval": "month", "interval_multiplier": 1,
+                                      "start_date": f"{end.year - 11}-01-01", "end_date": end.isoformat()})
+    got = list(j.get("prices") or [])
+    for _ in range(3):
+        if not j.get("next_page_url"):
+            break
+        j = _fd_get(j["next_page_url"])
+        got += j.get("prices") or []
+    s = {}
+    for x in got:
+        if x.get("time") and isnum(x.get("close")) and x["close"] > 0:
+            d = dt.date.fromisoformat(str(x["time"])[:10])
+            # 날짜가 그 달의 첫날로 적혀 와도, 종가는 월말 값이라 월말로 옮겨요
+            s[(d.replace(day=1) + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)] = float(x["close"])
+    return pd.Series(s, dtype="float64").sort_index()
+
+
+@st.cache_data(ttl=60 * 60 * 24, show_spinner=False)
+def _split_events(sym, day):
+    """주식 분할 날짜와 배수. Financial Datasets에는 없어서 Yahoo에 물어요 (가격은 안 써요)"""
+    _, sp = _yahoo_chart(sym)
+    return sp
+
+
+def unsplit(s, splits):
+    """분할 전 가격이 옛날 그대로 적혀 있으면 지금 기준으로 고쳐요. 이미 고쳐진 자료면 그대로 둬요."""
+    s = s.copy()
+    for day, x in splits:
+        d = dt.date.fromisoformat(day)
+        before, after = s[s.index < d], s[s.index >= d]
+        if not len(before) or not len(after) or (after.index[0] - before.index[-1]).days > 40 or x <= 0 or x == 1:
+            continue
+        jump = before.iloc[-1] / after.iloc[0]
+        if abs(math.log(jump / x)) < abs(math.log(jump)):  # 가격 변화가 '그대로'보다 '분할 배수'에 가까우면
+            s[s.index < d] = before / x
+    return s
+
+
+def _fd_prices(ticker):
+    sym, now_p = ticker.replace(".", "-"), None
+    for i, name in enumerate(dict.fromkeys([sym, sym.replace("-", ".")])):  # BRK-B를 BRK.B로 적는 곳도 있어요
+        try:
+            now_p, day = _fd_snapshot(name, price_slot())
+            break
+        except PriceError as e:
+            if "없는 종목" not in str(e) or i or "-" not in sym:
+                raise
+    try:
+        splits = _split_events(sym, kst_today().isoformat())
+    except Exception:
+        splits = []
+    try:
+        s = unsplit(_fd_months(name, f"{day:%Y-%m}"), splits)
+    except PriceError:
+        s = pd.Series(dtype="float64")  # 지난 가격이 없어도 지금 가격은 보여 줘요
+    if len(s):
+        # 결산일이 월말이 아닌 회사도 있어서, 날마다 가장 가까운 월말 가격을 채워 둬요
+        s.index = pd.to_datetime(s.index)
+        s = s.reindex(pd.date_range(s.index[0], s.index[-1]), method="nearest")
+        s = s[s.index < pd.Timestamp(day)]
+    now_s = pd.Series([now_p], index=[pd.Timestamp(day)])
+    return (pd.concat([s, now_s]) if len(s) else now_s), splits, "Financial Datasets"
+
+
 @st.cache_data(ttl=60 * 30, show_spinner=False)
-def prices(ticker, market="US"):
-    """(일별 종가, 분할 목록, 출처). 모두 실패하면 오류를 내서 실패가 저장되지 않게 해요."""
-    if TEST_DIR:
-        p = _test_file(f"price_{ticker}.json")
-        if not p:
-            raise RuntimeError("주가를 받아오지 못했어요")
-        with open(p, encoding="utf-8") as f:
-            j = json.load(f)
-        return pd.Series(j["close"], index=pd.to_datetime(j["date"]), dtype="float64"), [], "시험 데이터"
+def _free_prices(ticker, market):
     if market == "KR":
         tries = [("네이버", lambda: (_naver(ticker), [])), ("Yahoo", lambda: _yahoo_chart(f"{ticker}.KS")),
                  ("Yahoo", lambda: _yahoo_chart(f"{ticker}.KQ"))]
@@ -739,7 +864,23 @@ def prices(ticker, market="US"):
                 return s[~s.index.duplicated(keep="last")].sort_index(), sp, name
         except Exception:
             pass
-    raise RuntimeError("주가를 받아오지 못했어요")
+    raise PriceError("주가를 받아오지 못했어요.")
+
+
+def prices(ticker, market="US"):
+    """(종가들, 분할 목록, 출처). 마지막 값이 지금 가격이에요. 실패하면 이유가 담긴 PriceError를 내요.
+    미국: 키가 있으면 Financial Datasets만 써요. 실패해도 다른 곳 값으로 몰래 바꾸지 않아요. 키가 없으면 예전처럼 Yahoo → Nasdaq.
+    한국: Financial Datasets에 없어서 네이버 → Yahoo."""
+    if TEST_DIR:
+        p = _test_file(f"price_{ticker}.json")
+        if not p:
+            raise PriceError("주가를 받아오지 못했어요.")
+        with open(p, encoding="utf-8") as f:
+            j = json.load(f)
+        return pd.Series(j["close"], index=pd.to_datetime(j["date"]), dtype="float64"), [], "시험 데이터"
+    if market == "US" and fd_key():
+        return _fd_prices(ticker)
+    return _free_prices(ticker, market)
 
 
 @st.cache_data(ttl=60 * 60 * 3, show_spinner=False)
