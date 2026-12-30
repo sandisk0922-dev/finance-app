@@ -276,7 +276,19 @@ def discount_rate(t10):
     return max(t10 + 0.05, 0.09)
 
 
+BANK_KEEP = 0.80
+
+
+def as_bank(r):
+    """은행용 한 해: 순이익은 보통주 몫으로, 오너이익은 그 80%로 봐요.
+    예금과 대출이 현금흐름에 섞여서 FCF로는 남긴 돈을 알 수 없고, 20%는 대출을 늘릴 때 쌓아야 하는 자본으로 봐요."""
+    ni = r["ni_common"] if ok(r.get("ni_common")) else r.get("ni")
+    return dict(r, ni=ni, bank_oe=ni * BANK_KEEP if ok(ni) else None)
+
+
 def owner_earnings(r, normalize=False):
+    if "bank_oe" in r:
+        return r["bank_oe"]
     f = norm_fcf(r) if normalize else r.get("fcf")
     return f - r["sbc"] if ok(f) and ok(r.get("sbc")) else None
 

@@ -427,6 +427,9 @@ def price_out(t, c, j, hist, splits, t10):
     a = B["ans"].get(t, {})
     k = later_split(c, splits)
     rows, last = tuned(t, c)
+    bank = j["kind"] == "은행"
+    if bank:  # 은행은 FCF 대신 순이익의 80%
+        rows, last = [E.as_bank(r) for r in rows], E.as_bank(last)
     rows = [dict(r, shares=r["shares"] * k if ok(r.get("shares")) else None) for r in rows]
     n = a.get("shares_m") or 0
     shares = n * 1e6 if n else (c["shares_now"] * k if ok(c["shares_now"]) else None)
@@ -456,7 +459,7 @@ def price_out(t, c, j, hist, splits, t10):
         v = {"ok": False, "why": "경기 민감주 방식에 쓸 10년 이익률 자료가 부족해요."}
     if not ok(shares) and not a.get("oe_m"):
         v = {"ok": False, "why": "이 회사는 최근 분기의 희석 주식 수를 한 숫자로 공시하지 않아요. 원칙 3의 '숫자 직접 고치기'에 보고서의 희석 주식 수를 넣어 주세요."}
-    return dict(v, oe=base, oe_now=oe, avg3=avg3, hot=hot, gr=gr, g=g, shares=shares, mono=mono, t10=t10, last=last, norm=j["norm"], spared=j["spared"], split=k)
+    return dict(v, oe=base, oe_now=oe, avg3=avg3, hot=hot, gr=gr, g=g, shares=shares, mono=mono, t10=t10, last=last, bank=bank, norm=j["norm"], spared=j["spared"], split=k)
 
 
 @st.cache_data(ttl=60 * 60 * 24 * 7, show_spinner=False)
@@ -1067,7 +1070,7 @@ def year_table(c, j):
                + (" 찾은 분할: " + ", ".join(f"{x:g}배" for _, x in c["splits"]) if c["splits"] else ""))
 
 
-ITEM = {"ocf": "영업으로 번 현금", "capex": "설비투자", "sbc": "주식보상", "da": "감가상각", "amort": "무형자산 상각", "amort_acq": "인수 무형자산 상각"}
+ITEM = {"ocf": "영업으로 번 현금", "capex": "설비투자", "sbc": "주식보상", "ni": "순이익", "ni_common": "순이익", "da": "감가상각", "amort": "무형자산 상각", "amort_acq": "인수 무형자산 상각"}
 
 
 def span(a, b):
@@ -1081,6 +1084,22 @@ def src_links(c, srcs):
                      f"{esc(x['form'])} ({esc(x['filed'].replace('-', '.'))} 제출)</a>" for k, x in sorted(seen.items(), key=lambda z: z[1]["filed"], reverse=True))
 
 
+def bank_money(c, last, when, src, sub):
+    """은행의 오너이익: 최근 1년 순이익 × 80%"""
+    y, key = c["year"], "ni_common" if ok(last.get("ni_common")) else "ni"
+    put("<div class='h' style='margin-top:.2rem'>1. 은행이 번 돈</div><p class='p'>은행은 예금과 대출이 오가서 현금흐름(FCF)으로는 남긴 돈을 알 수 없어요. "
+        "그래서 순이익의 80%를 오너이익으로 봐요. 20%는 대출을 늘릴 때 쌓아야 하는 돈으로 남겨 둬요. "
+        + ("순이익은 가장 최근 네 분기를 더했어요." if y else "네 분기 자료가 다 있지 않아서, 마지막 회계연도 1년 값을 썼어요.") + "</p>")
+    say = lambda x: f"{eok(x)}억 달러" if ok(x) else "모름"  # noqa: E731
+    rows_html([("순이익" + sub((when(key) + "<br>우선주 배당을 뺀 금액") if key == "ni_common" else when(key)), say(last["ni"]), ""),
+               ("오너이익" + sub("순이익 × 80%"), say(last["bank_oe"]), "good")])
+    if y and key in y["q"]:
+        body = "".join(f"<tr><td>{d:%y.%m}</td><td>{eok(x)}</td><td>{eok(x * E.BANK_KEEP)}</td></tr>" for d, x in zip(y["ends"], y["q"][key]))
+        put(f"<table class='q4'><tr><th>분기 끝</th><th>순이익</th><th>80%</th></tr>{body}<tr class='sum'><td>합계</td><td>{eok(last['ni'])}</td><td>{eok(last['bank_oe'])}</td></tr></table>"
+            "<p class='p'>단위: 억 달러. 회계연도의 마지막 분기는 1년 값에서 앞의 세 분기를 빼서 구했어요.</p>")
+    put(f"<p class='p'>출처: SEC {src_links(c, src(key)) or '공시'}</p>")
+
+
 def how_box(t, c, v, t_src, t_day):
     """살 가격이 어떤 숫자에서 나왔는지: 값, 기준 기간, 출처"""
     a, y, n, sq, last = B["ans"][t], c["year"], v["shares"], c["shares_q"], v["last"]
@@ -1090,31 +1109,34 @@ def how_box(t, c, v, t_src, t_day):
     src = lambda k: (y["src"].get(k) if y and k not in y["annual"] else [c["fy_src"].get(k)]) or []  # noqa: E731
     sub = lambda s: f"<small>{s}</small>"  # noqa: E731
 
-    put("<div class='h' style='margin-top:.2rem'>1. 회사가 남긴 돈</div><p class='p'>" + ("가장 최근 네 분기를 직접 더한 값이에요." if y else
-        "네 분기 자료가 다 있지 않아서, 마지막 회계연도 1년 값을 썼어요.") + "</p>")
-    pairs = [(ITEM["ocf"] + sub(when("ocf")), eokd(last["ocf"]), ""), ("설비투자 빼기" + sub(when("capex")), eokd(last["capex"]), ""),
-             ("잉여현금흐름 (FCF)" + sub(when("ocf")), eokd(last["fcf"]), "")]
-    if v["norm"] and ok(last["fcf"]):
-        cut = last["fcf"] - E.norm_fcf(last)
-        put_am = f" − 인수 무형자산 상각 {eok(last['amort_out'])}" if ok(last.get("amort_out")) else ""
-        pairs.append(("적게 쓴 설비투자만큼 더 빼기" + sub(f"감가상각 {eok(last['da'])}{put_am} − 설비투자 {eok(last['capex'])}" if cut > 0 else "최근 1년은 설비투자가 더 많아요"),
-                      eokd(cut), ""))
-    pairs += [("주식보상 빼기" + sub(when("sbc")), eokd(last["sbc"]), ""), ("오너이익", eokd(E.owner_earnings(last, v["norm"])), "good")]
-    rows_html(pairs)
-    if v["norm"] or v["spared"]:
-        by_hand, general = a.get("amort_m") is not None, not ok(last.get("amort_acq"))
-        put(f"<p class='p'>{amort_say(last, v['spared'])}"
-            + (" 상각은 직접 넣은 값이고, 지난 해에도 같은 비율로 뺐어요." if by_hand else
-               (f" 상각 기준: {when('amort' if general else 'amort_acq')}." + (" 직접 만든 소프트웨어 상각이 조금 섞여 있을 수 있어요." if general else "")) if ok(last.get("amort_out")) else "") + "</p>")
-    if y and all(k in y["q"] for k in ("ocf", "capex")):
-        q, f = y["q"], lambda x: eok(x) if ok(x) else "·"
-        sbc = q.get("sbc") or [None] * 4
-        body = "".join(f"<tr><td>{d:%y.%m}</td><td>{f(o)}</td><td>{f(x)}</td><td>{f(o - x)}</td><td>{f(s)}</td></tr>" for d, o, x, s in zip(y["ends"], q["ocf"], q["capex"], sbc))
-        put(f"<table class='q4'><tr><th>분기 끝</th><th>번 현금</th><th>설비투자</th><th>FCF</th><th>주식보상</th></tr>{body}"
-            f"<tr class='sum'><td>합계</td><td>{f(last['ocf'])}</td><td>{f(last['capex'])}</td><td>{f(last['fcf'])}</td><td>{f(y['sum'].get('sbc'))}</td></tr></table>"
-            "<p class='p'>단위: 억 달러. 현금흐름은 보고서에 누적으로 적혀 있어서, 앞 기간을 빼서 분기 값을 구했어요.</p>")
-    links = src_links(c, [x for k in ("ocf", "capex", "sbc", *(("da", "amort_acq", "amort") if v["norm"] or v["spared"] else ())) for x in src(k)])
-    put(f"<p class='p'>출처: SEC {links or '공시'}</p>")
+    if v["bank"]:
+        bank_money(c, last, when, src, sub)
+    else:
+        put("<div class='h' style='margin-top:.2rem'>1. 회사가 남긴 돈</div><p class='p'>" + ("가장 최근 네 분기를 직접 더한 값이에요." if y else
+            "네 분기 자료가 다 있지 않아서, 마지막 회계연도 1년 값을 썼어요.") + "</p>")
+        pairs = [(ITEM["ocf"] + sub(when("ocf")), eokd(last["ocf"]), ""), ("설비투자 빼기" + sub(when("capex")), eokd(last["capex"]), ""),
+                 ("잉여현금흐름 (FCF)" + sub(when("ocf")), eokd(last["fcf"]), "")]
+        if v["norm"] and ok(last["fcf"]):
+            cut = last["fcf"] - E.norm_fcf(last)
+            put_am = f" − 인수 무형자산 상각 {eok(last['amort_out'])}" if ok(last.get("amort_out")) else ""
+            pairs.append(("적게 쓴 설비투자만큼 더 빼기" + sub(f"감가상각 {eok(last['da'])}{put_am} − 설비투자 {eok(last['capex'])}" if cut > 0 else "최근 1년은 설비투자가 더 많아요"),
+                          eokd(cut), ""))
+        pairs += [("주식보상 빼기" + sub(when("sbc")), eokd(last["sbc"]), ""), ("오너이익", eokd(E.owner_earnings(last, v["norm"])), "good")]
+        rows_html(pairs)
+        if v["norm"] or v["spared"]:
+            by_hand, general = a.get("amort_m") is not None, not ok(last.get("amort_acq"))
+            put(f"<p class='p'>{amort_say(last, v['spared'])}"
+                + (" 상각은 직접 넣은 값이고, 지난 해에도 같은 비율로 뺐어요." if by_hand else
+                   (f" 상각 기준: {when('amort' if general else 'amort_acq')}." + (" 직접 만든 소프트웨어 상각이 조금 섞여 있을 수 있어요." if general else "")) if ok(last.get("amort_out")) else "") + "</p>")
+        if y and all(k in y["q"] for k in ("ocf", "capex")):
+            q, f = y["q"], lambda x: eok(x) if ok(x) else "·"
+            sbc = q.get("sbc") or [None] * 4
+            body = "".join(f"<tr><td>{d:%y.%m}</td><td>{f(o)}</td><td>{f(x)}</td><td>{f(o - x)}</td><td>{f(s)}</td></tr>" for d, o, x, s in zip(y["ends"], q["ocf"], q["capex"], sbc))
+            put(f"<table class='q4'><tr><th>분기 끝</th><th>번 현금</th><th>설비투자</th><th>FCF</th><th>주식보상</th></tr>{body}"
+                f"<tr class='sum'><td>합계</td><td>{f(last['ocf'])}</td><td>{f(last['capex'])}</td><td>{f(last['fcf'])}</td><td>{f(y['sum'].get('sbc'))}</td></tr></table>"
+                "<p class='p'>단위: 억 달러. 현금흐름은 보고서에 누적으로 적혀 있어서, 앞 기간을 빼서 분기 값을 구했어요.</p>")
+        links = src_links(c, [x for k in ("ocf", "capex", "sbc", *(("da", "amort_acq", "amort") if v["norm"] or v["spared"] else ())) for x in src(k)])
+        put(f"<p class='p'>출처: SEC {links or '공시'}</p>")
 
     put("<div class='h'>2. 주식 한 주의 몫</div>")
     if a.get("shares_m"):
@@ -1130,7 +1152,10 @@ def how_box(t, c, v, t_src, t_day):
             note += f" 보고서 뒤에 있었던 주식 분할({v['split']:g}배)을 반영했어요."
     else:
         per, note = "최근 분기 값이 공시에 없어요", ""
-    rows_html([("희석 주식 수" + sub(per), f"{n / 1e8:,.2f}억 주" if ok(n) else "모름", ""), ("주당 오너이익" + sub("오너이익 ÷ 희석 주식 수"), usd(v['oe_now']), "good" if ok(v['oe_now']) else "")])
+    eps = last["ni"] / n if v["bank"] and ok(last["ni"]) and ok(n) and n > 0 else None
+    rows_html([("희석 주식 수" + sub(per), f"{n / 1e8:,.2f}억 주" if ok(n) else "모름", ""),
+               *([("주당순이익" + sub("순이익 ÷ 희석 주식 수"), usd(eps), "")] if v["bank"] else []),
+               ("주당 오너이익" + sub("주당순이익 × 80%" if v["bank"] else "오너이익 ÷ 희석 주식 수"), usd(v['oe_now']), "good" if ok(v['oe_now']) else "")])
     if note:
         put(f"<p class='p'>{note}</p>")
     if a.get("oe_m"):
@@ -1146,7 +1171,8 @@ def how_box(t, c, v, t_src, t_day):
     if a.get("g_m") is not None:
         g_say = "직접 넣은 값"
     else:
-        g_say = f"{years}, SEC 연차보고서. 주당순이익 {pc(gr['eps'])}와 주당 오너이익 {pc(gr['oe'])} 중 낮은 값"
+        g_say = f"{years}, SEC 연차보고서. " + ("주당순이익이 해마다 자란 비율" if v["bank"] else
+                                              f"주당순이익 {pc(gr['eps'])}와 주당 오너이익 {pc(gr['oe'])} 중 낮은 값")
     if ok(v["g"]) and v["g"] > E.MAX_GROWTH:
         g_say += ". 15%를 넘어서 계산에는 15%를 써요"
     rate_say = f"국채 10년물 {pc(v['t10'])} + 5%p, 적어도 9%. {esc(t_src)} {esc(str(t_day))}"
@@ -1201,7 +1227,10 @@ def step3(t, c, j, v, rec, now, ready, out, t_src, t_day, p_src):
                     st.caption(f"주가 출처: {p_src}")
                 else:
                     st.warning(price_why(t))
-    odd = [ITEM[k] for k in (c["year"] or {}).get("odd", []) if k in ITEM]
+    used = ("ni", "ni_common") if v["bank"] else ("ocf", "capex", "sbc", "da", "amort", "amort_acq")
+    odd = list(dict.fromkeys(ITEM[k] for k in (c["year"] or {}).get("odd", []) if k in used))
+    if (D.kst_today() - v["last"]["end"]).days > 230:
+        st.warning(f"{v['last']['end']:%Y년 %m월}까지의 실적으로 계산했어요. 그 뒤 보고서가 SEC 자료에 아직 없어서, 최근 실적은 반영되지 않았어요.")
     if odd:
         st.warning(f"{', '.join(odd)}: 네 분기를 더한 값이 보고서의 누적 값과 2% 넘게 달라요. 보고서에서 확인하고, 다르면 아래 '숫자 직접 고치기'에 넣어 주세요.")
     with st.expander("어떻게 계산했는지 보기", expanded=False):

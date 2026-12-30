@@ -159,3 +159,13 @@ def test_split_and_shares_from_eps():
     sp = D.find_splits(facts)
     assert sp == [("2022-02-10", 20)]
     assert {round(v) for v in D.diluted_shares(facts, sp).values()} == {2000}
+
+
+def test_bank_owner_earnings():
+    """은행은 현금흐름이 비어 있어도 보통주 순이익의 80%로 계산해요"""
+    r = E.as_bank({"ni": 1000.0, "ni_common": 950.0, "ocf": None, "capex": None, "fcf": None, "sbc": None, "shares": 100.0})
+    assert r["ni"] == 950.0 and E.owner_earnings(r) == E.owner_earnings(r, True) == 760.0
+    assert E.owner_earnings(E.as_bank({"ni": 1000.0, "ni_common": None})) == 800.0 and E.owner_earnings(E.as_bank({"ni": None})) is None
+    rows = [E.as_bank({"ni": 100.0 * 1.1 ** i, "shares": 10.0}) for i in range(10)]
+    g = E.base_growth(rows)
+    assert abs(g["g"] - 0.10) < 1e-9 and g["eps"] == g["oe"]

@@ -447,6 +447,7 @@ FLOW10 = {
     "gross": ["GrossProfit"],
     "op": ["OperatingIncomeLoss"],
     "ni": ["NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"],
+    "ni_common": ["NetIncomeLossAvailableToCommonStockholdersBasic"],  # 우선주 배당을 뺀 순이익 (은행의 주당순이익용)
     "ocf": ["NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"],
     "capex": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets",
               "PaymentsForCapitalImprovements", "PaymentsToAcquireOtherPropertyPlantAndEquipment"],
@@ -799,7 +800,7 @@ def load_us(cik, ticker, name):
     # 발행 주식 수는 일부 종류만 잡혀서 크게 틀릴 수 있으니 대신 쓰지 않고, 화면에서 직접 넣게 해요.
     sic = str(sub.get("sic") or "")
     # build_table의 계산을 바꾸면 rules도 올려요. 그래야 올라가 있는 앱이 기억해 둔 옛 계산(12시간)을 버리고 새로 계산해요.
-    return dict(t, rules=3, ok=True, ticker=ticker, name=name, cik=cik, sic=sic, industry=sub.get("sicDescription") or "",
+    return dict(t, rules=4, ok=True, ticker=ticker, name=name, cik=cik, sic=sic, industry=sub.get("sicDescription") or "",
                 exchanges=list(dict.fromkeys(x for x in (sub.get("exchanges") or []) if x)), kind=guess_kind(sic), hint=sic_hint(sic, t["rows"]))
 
 
